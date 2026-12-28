@@ -233,6 +233,11 @@
       <label><input type="checkbox" class="opt-speak"> Speak your scores</label>
       <label><input type="checkbox" class="opt-voice"> Call out scores</label>
       <label><input type="checkbox" id="doubleBox"> Finish on a double (501, 301, 701)</label>
+      <label>Match <select id="legsSelect">
+        <option value="1">One game</option>
+        <option value="2">First to 2 legs (best of 3)</option>
+        <option value="3">First to 3 legs (best of 5)</option>
+      </select></label>
     </div>
     <button class="primary" id="startBtn">Start game</button>
   </section>
@@ -250,6 +255,7 @@
       <button data-mode="high">High Score</button>
       <button data-mode="shanghai">Shanghai</button>
       <button data-mode="bobs">Bob's 27 (doubles)</button>
+      <button data-mode="halve">Halve It</button>
       <button data-mode="knockout">Knockout (you and 5 friends or more)</button>
       <button data-mode="quick">Quick game</button>
       <button data-mode="computer">Beat the computer</button>
@@ -433,6 +439,7 @@ let friends = saved.friends || [];
 // game and great: the day each of today's freezes was earned
 let streak = saved.streak || { count: 0, day: 0, freezes: 0, game: 0, great: 0, note: '' };
 let invite = saved.invite || null;   // the code friends join with, while this game lasts
+let legs = saved.legs || 1;          // games needed to win a match
 let plan = saved.plan || null;       // the game and time chosen for the invite
 let deleted = saved.deleted || null; // the last invite deleted, so its link can say so
 const earned = saved.earned || {};   // "name|badge" for each one already announced
@@ -444,7 +451,7 @@ let multiplier = 1;
 
 function save() {
   if (HELPER) return;   // a helper camera keeps nothing of its own
-  try { localStorage.setItem('darts501', JSON.stringify({ roster, order, game, past, mode, practice, span, autocount, camWhere, doubleOut, voice, speak, me, friends, welcomed, streak, invite, plan, deleted, earned })); } catch {}
+  try { localStorage.setItem('darts501', JSON.stringify({ roster, order, game, past, mode, practice, span, autocount, camWhere, doubleOut, voice, speak, me, friends, welcomed, streak, invite, plan, deleted, earned, legs })); } catch {}
 }
 
 function el(tag, props = {}, ...children) {
@@ -465,6 +472,7 @@ const MODES = {
   high: ['High Score', 'Everyone has 8 turns. The most points wins; a tie for first plays another round.'],
   shanghai: ['Shanghai', 'Seven rounds: aim at 1 in round one, 2 in round two, and so on. Only that number scores. Hit its single, double and triple in one turn to win at once; otherwise the most points after round 7 wins.'],
   bobs: ['Bob\'s 27', 'Doubles practice. Everyone starts on 27. Aim at double 1, then double 2, up to double 20, three darts each. Every hit adds the double; miss with all three and it is taken away. The most points wins. Tap the number for a hit, or Missed.'],
+  halve: ['Halve It', 'Everyone starts on 40. Each round has a target: 20, 19, any double, 18, 17, any treble, 16, 15, then the Bull. Hits are added to your score; miss with all three darts and your score is halved. The most points wins.'],
   knockout: ['Knockout', 'For 6 players or more. Everyone throws three darts each round and the lowest score goes out. A tie for lowest means nobody goes. The last one in wins.'],
   quick: ['Quick game', 'Score as much as you can and beat your personal best.']
 };
@@ -496,6 +504,10 @@ function knockoutRound() {
   return news;
 }
 
+const HALVE = [20, 19, 'D', 18, 17, 'T', 16, 15, 25];
+const halveRound = player => Math.min(HALVE.length, (player.turns || 0) + 1);
+const halveTarget = player => HALVE[halveRound(player) - 1];
+const halveName = target => ({ D: 'any double', T: 'any treble', 25: 'the Bull' })[target] || String(target);
 const shanghaiRound = player => Math.min(7, (player.turns || 0) + 1);
 
 function throwOther(number, mult) {
@@ -509,6 +521,20 @@ function throwOther(number, mult) {
     if (game.darts.length === 3) {
       if (!game.darts.includes('D' + round)) player.score -= round * 2;
       if (game.current === game.players.length - 1 && player.turns + 1 >= 20) {
+        const top = Math.max(...game.players.map(o => o.score));
+        const leaders = game.players.filter(o => o.score === top);
+        if (leaders.length === 1) game.winner = game.players.indexOf(leaders[0]);
+      }
+    }
+  } else if (mode === 'halve') {
+    const target = halveTarget(player);
+    (game.log ||= []).push({ p: game.current, number, mult });
+    const hit = target === 'D' ? mult === 2 || number === 50 : target === 'T' ? mult === 3
+      : target === 25 ? number === 25 || number === 50 : number === target;
+    if (hit) player.score += number * mult;
+    if (game.darts.length === 3) {
+      if (player.score === game.turnStart) player.score = Math.floor(player.score / 2);   // every hit adds points
+      if (game.current === game.players.length - 1 && player.turns + 1 >= HALVE.length) {
         const top = Math.max(...game.players.map(o => o.score));
         const leaders = game.players.filter(o => o.score === top);
         if (leaders.length === 1) game.winner = game.players.indexOf(leaders[0]);
@@ -566,7 +592,7 @@ function throwOther(number, mult) {
       if (leaders.length === 1) game.winner = game.players.indexOf(leaders[0]);
     }
     if (game.winner === null) {
-      nextTurn(mode === 'bobs' ? `${player.name} is on ${player.score}.` : mode === 'high' || mode === 'quick' || mode === 'shanghai' ? `${player.name} scored ${player.score - game.turnStart}.` : `${player.name}'s turn is over.`);
+      nextTurn(mode === 'bobs' || mode === 'halve' ? `${player.name} is on ${player.score}.` : mode === 'high' || mode === 'quick' || mode === 'shanghai' ? `${player.name} scored ${player.score - game.turnStart}.` : `${player.name}'s turn is over.`);
     }
   }
   if (game.winner !== null) {
@@ -711,7 +737,7 @@ function archive() {
 
 function newGame(players, gameMode, extra = {}) {
   archive();   // a finished game is saved before the new one replaces it
-  const start = gameMode === 'bobs' ? 27 : startOf({ mode: gameMode });
+  const start = gameMode === 'bobs' ? 27 : gameMode === 'halve' ? 40 : startOf({ mode: gameMode });
   game = {
     mode: gameMode,
     doubleOut: doubleOut && !isNaN(gameMode),
@@ -725,6 +751,7 @@ function newGame(players, gameMode, extra = {}) {
     message: '',
     ...extra
   };
+  if (!game.match && legs > 1 && players.length > 1 && gameMode !== 'quick' && !game.vs) game.match = { id: game.date, to: legs };
   history = [];
   multiplier = 1;
   showTab('play');
@@ -1015,6 +1042,13 @@ function averageNow(i) {
   return thrown ? ((startOf(game) - game.players[i].score) / thrown * 3).toFixed(1) : '';
 }
 
+// Legs each player has won in a match, and who has won enough of them
+function legsWon(g, name) {
+  return [...past.filter(o => o !== g && o.date !== g.date), g]
+    .filter(o => o.match?.id === g.match.id && o.winner !== null && o.players[o.winner].name === name).length;
+}
+const matchWinner = g => g.players.find(p => legsWon(g, p.name) >= g.match.to)?.name;
+
 // Games each of these players has won today, this one included
 function winsToday() {
   const names = g => g.players.map(p => p.name).sort().join('|');
@@ -1043,12 +1077,15 @@ function renderGame() {
   $('turnTitle').textContent = over ? 'Game over' : `${MODES[playing][0]} · ${now.name}'s turn`
     + (playing === 'clock' ? ` · hit ${now.score === 20 ? 'Bull' : now.score + 1}` : '')
     + (playing === 'bobs' ? ` · round ${bobsRound(now)} of 20 · hit D${bobsRound(now)}` : '')
+    + (playing === 'halve' ? ` · round ${halveRound(now)} of ${HALVE.length} · hit ${halveName(halveTarget(now))}` : '')
     + (playing === 'high' ? ` · round ${now.turns + 1} of ${Math.max(ROUNDS, now.turns + 1)}` : '')
     + (playing === 'shanghai' ? ` · round ${shanghaiRound(now)} of 7 · hit ${shanghaiRound(now)}` : '')
     + (playing === 'knockout' ? ` · round ${game.round || 1} · ${game.players.filter(p => !p.out).length} left` : '')
     + (playing === 'quick' ? ` · round ${now.turns + 1} of ${Math.max(game.rounds, now.turns + 1)}` + (game.best === null ? '' : ` · best ${game.best}`) : '')
     + (game.vs ? ` (computer average: ${game.vs.average.toFixed(0)})` : '');
   if (playing === 'bobs') multiplier = 2;   // every number button is the double
+  if (playing === 'halve' && halveTarget(now) === 'D') multiplier = 2;
+  if (playing === 'halve' && halveTarget(now) === 'T') multiplier = 3;
   $('darts').replaceChildren(...[0, 1, 2].map(i => el('div', { textContent: game.darts[i] || '–' })));
   $('dblBtn').className = multiplier === 2 ? 'on' : '';
   $('tplBtn').className = multiplier === 3 ? 'on' : '';
@@ -1061,13 +1098,14 @@ function renderGame() {
       || (playing === 'cricket' && !CRICKET.includes(n))
       || (playing === 'clock' && n !== clockTarget(now.score)) // there is no triple bull
       || (playing === 'shanghai' && n !== shanghaiRound(now))
-      || (playing === 'bobs' && n !== bobsRound(now));
+      || (playing === 'bobs' && n !== bobsRound(now))
+      || (playing === 'halve' && typeof halveTarget(now) === 'number' && n !== halveTarget(now));
     b.textContent = n === 25 ? (multiplier === 2 ? 'Bull 50' : '25') : (multiplier === 2 ? 'D' : multiplier === 3 ? 'T' : '') + n;
   }
   for (const id of ['dblBtn', 'tplBtn', 'missBtn']) $(id).disabled = over || computerTurn();
   if (playing === 'clock') $('dblBtn').disabled = $('tplBtn').disabled = now.score < 20 || $('dblBtn').disabled;
   if (playing === 'clock') $('tplBtn').disabled = true;
-  if (playing === 'bobs') $('dblBtn').disabled = $('tplBtn').disabled = true;
+  if (playing === 'bobs' || (playing === 'halve' && typeof halveTarget(now) === 'string')) $('dblBtn').disabled = $('tplBtn').disabled = true;
   $('undoBtn').disabled = !history.length;
   renderAdvice();
   renderResults();
@@ -1076,6 +1114,7 @@ function renderGame() {
 // When someone wins, the results replace the scoreboard and throwing buttons
 function renderResults() {
   const over = game.winner !== null;
+  $('rematchBtn').textContent = over && game.match && !matchWinner(game) ? 'Next leg' : 'Play again';
   $('results').hidden = !over;
   $('scoreboard').hidden = over;
   $('throwCard').hidden = over;
@@ -1101,7 +1140,9 @@ function renderResults() {
     ...ranked.map(p => el('div', { className: 'row item' },
       el('strong', { className: 'name', textContent: p.name }),
       el('span', { textContent: summary(p) }))),
-    ...(winsToday() ? [el('p', { textContent: winsToday() })] : []),
+    ...(game.match ? [el('p', { textContent: (matchWinner(game) ? `${matchWinner(game)} wins the match! ` : `Legs, first to ${game.match.to}: `)
+      + game.players.map(p => `${p.name} ${legsWon(game, p.name)}`).join(', ') })]
+      : winsToday() ? [el('p', { textContent: winsToday() })] : []),
     undo);
 }
 
@@ -1179,6 +1220,8 @@ async function keepAwake() {
 $('flameBtn').onclick = () => $('flame').hidden = true;
 $('undoBtn').onclick = () => { $('wellDone').hidden = true; game = history.pop(); multiplier = 1; cameraResync(); update(); };
 $('startBtn').onclick = () => { startGame(); if (speak && game) startListening(); };
+$('legsSelect').value = legs;
+$('legsSelect').onchange = () => { legs = Number($('legsSelect').value); save(); };
 $('doubleBox').checked = doubleOut;
 $('doubleBox').onchange = () => { doubleOut = $('doubleBox').checked; save(); };
 $('shuffleBtn').onclick = () => {
@@ -1228,7 +1271,7 @@ const MAX_FRIENDS = 7;
 const net = { peer: null, friends: new Map(), applying: false, retry: null, declined: new Set() };   // friends: connection -> { id, name }
 const inviteLink = () => `${location.origin}${location.pathname}#play=${invite}`
   + (plan ? `&m=${plan.mode}` : '') + (plan?.time ? `&t=${plan.time}` : '');
-const PLANNED_MODES = ['501', '301', '701', 'cricket', 'clock', 'high', 'shanghai', 'bobs', 'knockout'];
+const PLANNED_MODES = ['501', '301', '701', 'cricket', 'clock', 'high', 'shanghai', 'bobs', 'halve', 'knockout'];
 const whenText = time => new Date(time).toLocaleString([], { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
 const planText = (gameMode, time) => (PLANNED_MODES.includes(gameMode) ? MODES[gameMode][0] : 'Darts') + (time ? ` on ${whenText(time)}` : '');
 
@@ -1715,6 +1758,11 @@ $('rematchBtn').onclick = () => {
   const previous = game, vs = game.vs;
   game = null;           // already archived, so don't count it twice
   if (vs) startComputer(vs.id, vs.factor, previous.mode || '501');
+  else if (previous.match && !matchWinner(previous)) {
+    // the next leg: the throw starts with the next player along
+    const names = previous.players.map(p => ({ name: p.name }));
+    newGame([...names.slice(1), names[0]], previous.mode || '501', { match: previous.match });
+  }
   else if (previous.mode === 'quick') startQuick(previous.players.map(p => p.name), previous.rounds);
   else newGame(previous.players.map(p => ({ name: p.name })), previous.mode || '501');
 };
@@ -3400,6 +3448,53 @@ function progress(games) {
   });
 }
 
+/* ---------- Where the darts land ---------- */
+// One dartboard for each player: the brighter a number, the more often it is hit
+function boards(games) {
+  const players = new Map();
+  for (const g of games) {
+    for (const d of g.log || []) {
+      const p = g.players[d.p];
+      if (!p || p.cpu || !shown(p.name)) continue;
+      const hits = players.get(p.name) || { total: 0 };
+      players.set(p.name, hits);
+      const where = d.number === 50 ? 25 : d.number;
+      hits[where] = (hits[where] || 0) + 1;
+      hits.total++;
+    }
+  }
+  if (!players.size) return [];
+  const shape = (name, attributes) => {
+    const node = document.createElementNS('http://www.w3.org/2000/svg', name);
+    for (const [key, value] of Object.entries(attributes)) node.setAttribute(key, value);
+    return node;
+  };
+  const point = (r, a) => `${(r * Math.sin(a)).toFixed(1)},${(-r * Math.cos(a)).toFixed(1)}`;
+  return [el('div', { className: 'card' },
+    el('h2', { textContent: 'Where your darts land' }),
+    el('p', { className: 'muted', textContent: 'The brighter the number, the more often it is hit.' }),
+    ...[...players].flatMap(([name, hits]) => {
+      const most = Math.max(1, ...BOARD.map(n => hits[n] || 0));
+      const picture = shape('svg', { viewBox: '-120 -120 240 240', role: 'img', 'aria-label': `Where ${name}'s darts land` });
+      picture.style.cssText = 'display:block;width:100%;max-width:280px;margin:0 auto';
+      BOARD.forEach((n, i) => {
+        const from = (i - 0.5) * Math.PI / 10, to = (i + 0.5) * Math.PI / 10;
+        const slice = shape('path', { d: `M0,0 L${point(100, from)} A100,100 0 0 1 ${point(100, to)} Z`,
+          fill: '#f2c14e', 'fill-opacity': (0.08 + 0.92 * (hits[n] || 0) / most).toFixed(2), stroke: '#888', 'stroke-width': 0.5 });
+        const label = shape('text', { x: (111 * Math.sin(i * Math.PI / 10)).toFixed(1), y: (-111 * Math.cos(i * Math.PI / 10)).toFixed(1),
+          'text-anchor': 'middle', 'dominant-baseline': 'central', 'font-size': 11 });
+        label.style.fill = 'var(--text)';
+        label.textContent = n;
+        picture.append(slice, label);
+      });
+      picture.append(shape('circle', { r: 14, fill: '#c0392b' }));
+      const favourite = BOARD.reduce((a, b) => (hits[b] || 0) > (hits[a] || 0) ? b : a);
+      const share = n => Math.round((hits[n] || 0) / hits.total * 100);
+      return [el('strong', { textContent: name }), picture,
+        el('p', { className: 'muted', textContent: `${hits.total} darts. Most hit: ${favourite} (${share(favourite)}%). Bull ${share(25)}%, missed ${share(0)}%.` })];
+    }))];
+}
+
 /* ---------- Badges ---------- */
 // Worked out from the finished games, so nothing extra has to be saved
 function badgeRow(list) {
@@ -3538,7 +3633,7 @@ function renderStats() {
     return [name, ...[100, 140, 180].map(n => scores.filter(x => x >= n).length)];
   });
   if (big.length) parts.push(table('Big turns (301 / 501 / 701)', ['Player', '100+', '140+', '180'], big));
-  parts.push(...records(everyGame), ...badges(everyGame));
+  parts.push(...boards(everyGame), ...records(everyGame), ...badges(everyGame));
 
   // Head-to-head: games two people both played, and who finished ahead as the winner
   const duels = new Map();
