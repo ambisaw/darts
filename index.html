@@ -308,19 +308,25 @@
   <div class="card" id="inviteCard" hidden>
     <button id="inviteBtn">Invite friends to play online</button>
     <div id="inviteBox" hidden>
+      <label class="muted">Game<select id="inviteMode"></select></label>
+      <label class="muted">Day and time (leave empty to play now)<input type="datetime-local" id="inviteTime"></label>
       <p class="muted" id="inviteStatus" role="status"></p>
       <button class="primary" id="inviteSend">Send invite</button>
+      <button id="inviteCal" hidden>Add to my calendar</button>
       <div id="inviteQr"></div>
-      <button id="inviteEnd">Cancel invite</button>
+      <button id="inviteEnd">Delete invite</button>
     </div>
   </div>
 
   <section id="guest" hidden>
     <div class="card">
       <h2 id="guestTitle">Play with a friend</h2>
+      <p id="guestPlan"></p>
+      <button id="guestCal" hidden>Add to my calendar, so my phone reminds me</button>
       <div id="guestJoin">
         <label class="muted">Your name<input type="text" id="guestName" maxlength="20"></label>
-        <button class="primary" id="guestBtn">Join the game</button>
+        <button class="primary" id="guestBtn">Accept</button>
+        <button id="guestNo">Decline</button>
       </div>
       <p id="guestStatus" role="status"></p>
       <div id="guestScores"></div>
@@ -427,6 +433,8 @@ let friends = saved.friends || [];
 // game and great: the day each of today's freezes was earned
 let streak = saved.streak || { count: 0, day: 0, freezes: 0, game: 0, great: 0, note: '' };
 let invite = saved.invite || null;   // the code friends join with, while this game lasts
+let plan = saved.plan || null;       // the game and time chosen for the invite
+let deleted = saved.deleted || null; // the last invite deleted, so its link can say so
 const earned = saved.earned || {};   // "name|badge" for each one already announced
 let welcomed = !!saved.welcomed;   // the welcome screen is shown until Get started is pressed
 let opened = false;   // a game mode is filling the screen
@@ -436,7 +444,7 @@ let multiplier = 1;
 
 function save() {
   if (HELPER) return;   // a helper camera keeps nothing of its own
-  try { localStorage.setItem('darts501', JSON.stringify({ roster, order, game, past, mode, practice, span, autocount, camWhere, doubleOut, voice, speak, me, friends, welcomed, streak, invite, earned })); } catch {}
+  try { localStorage.setItem('darts501', JSON.stringify({ roster, order, game, past, mode, practice, span, autocount, camWhere, doubleOut, voice, speak, me, friends, welcomed, streak, invite, plan, deleted, earned })); } catch {}
 }
 
 function el(tag, props = {}, ...children) {
@@ -1215,22 +1223,79 @@ for (const box of document.querySelectorAll('.opt-speak')) box.onchange = () => 
 /* ---------- Playing with friends who are elsewhere ----------
    This phone keeps the game. A friend opens the invite link, sees the scores and sends their own darts.
    The invite lasts while the game is waiting or being played here. */
-const GUEST = /^#play=([a-z0-9]{6,40})$/.exec(location.hash)?.[1];
+const [, GUEST, GUEST_MODE, GUEST_TIME] = /^#play=([a-z0-9]{6,40})(?:&m=([a-z0-9]{1,12}))?(?:&t=(\d{10,16}))?$/.exec(location.hash) || [];
 const MAX_FRIENDS = 7;
-const net = { peer: null, friends: new Map(), applying: false, retry: null };   // friends: connection -> { id, name }
-const inviteLink = () => `${location.origin}${location.pathname}#play=${invite}`;
+const net = { peer: null, friends: new Map(), applying: false, retry: null, declined: new Set() };   // friends: connection -> { id, name }
+const inviteLink = () => `${location.origin}${location.pathname}#play=${invite}`
+  + (plan ? `&m=${plan.mode}` : '') + (plan?.time ? `&t=${plan.time}` : '');
+const PLANNED_MODES = ['501', '301', '701', 'cricket', 'clock', 'high', 'shanghai', 'bobs', 'knockout'];
+const whenText = time => new Date(time).toLocaleString([], { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
+const planText = (gameMode, time) => (PLANNED_MODES.includes(gameMode) ? MODES[gameMode][0] : 'Darts') + (time ? ` on ${whenText(time)}` : '');
+
+// A calendar entry with an alarm: the phone then reminds its owner even with this app closed
+async function addToCalendar(gameMode, time, link) {
+  const stamp = t => new Date(t).toISOString().replace(/[-:]|\.\d{3}/g, '');
+  const title = `Darts: ${PLANNED_MODES.includes(gameMode) ? MODES[gameMode][0].replace(/'/g, '') : 'game'}`;
+  const text = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Darts//EN', 'BEGIN:VEVENT', `UID:${time}@darts`, `DTSTAMP:${stamp(Date.now())}`,
+    `DTSTART:${stamp(time)}`, `DTEND:${stamp(time + 3600000)}`, `SUMMARY:${title}`, `DESCRIPTION:Open ${link}`, `URL:${link}`,
+    'BEGIN:VALARM', 'TRIGGER:PT0S', 'ACTION:DISPLAY', `DESCRIPTION:${title}`, 'END:VALARM', 'END:VEVENT', 'END:VCALENDAR', ''].join('\r\n');
+  const file = new File([text], 'darts.ics', { type: 'text/calendar' });
+  if (navigator.canShare?.({ files: [file] })) { try { await navigator.share({ files: [file] }); return; } catch (e) { if (e.name === 'AbortError') return; } }
+  const a = el('a', { href: URL.createObjectURL(file), download: 'darts.ics' });
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+}
+
+// The chosen game and time, as shown on the invite
+function renderPlan() {
+  if (!$('inviteMode').options.length) $('inviteMode').append(...PLANNED_MODES.map(m => el('option', { value: m, textContent: MODES[m][0] })));
+  $('inviteMode').value = plan?.mode || (PLANNED_MODES.includes(mode) ? mode : '501');
+  if (plan?.time && document.activeElement !== $('inviteTime')) {
+    $('inviteTime').value = new Date(plan.time - new Date(plan.time).getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+  } else if (!plan?.time) $('inviteTime').value = '';
+  $('inviteCal').hidden = !plan?.time;
+  if (net.peer?.open) showQr(inviteLink(), 'inviteQr');
+}
+
+function choosePlan() {
+  const time = new Date($('inviteTime').value).getTime();
+  plan = { mode: $('inviteMode').value, time: time > Date.now() ? time : null };
+  save();
+  renderPlan();
+  inviteStatus();
+}
+
+// Starts the planned game when its moment comes (or when the app is next opened, within two hours)
+function checkPlan() {
+  if (!plan?.time || GUEST || HELPER || Date.now() < plan.time) return;
+  if (Date.now() - plan.time > 7200000) { plan = null; save(); renderPlan(); return; }
+  if (game && game.winner === null) { $('inviteStatus').textContent = "It's time for the planned game. It starts when this one is finished."; return; }
+  if (!net.friends.size) { $('inviteStatus').textContent = "It's time. The game starts as soon as your friend joins."; return; }
+  if (plan.mode === 'knockout' && ticked().length < KNOCKOUT_PLAYERS) { $('inviteStatus').textContent = `It's time. Knockout starts once there are ${KNOCKOUT_PLAYERS} players.`; return; }
+  mode = plan.mode;
+  plan = null;
+  renderPlan();
+  showTab('playTab');
+  startGame();
+  popUp('🎯 Game time', `Your planned game of ${MODES[mode][0]} has started`);
+  navigator.vibrate?.([200, 100, 200]);
+}
 const remoteTurn = () => !!game && game.winner === null && roster.some(p => p.online && p.name === game.players[game.current].name);
 const inviteStatus = () => {
   const names = [...net.friends.values()].map(f => f.name);
-  $('inviteStatus').textContent = names.length ? `Joined: ${names.join(', ')}. Start the game when you are ready.`
-    : 'Waiting for your friend. Send them the invite and keep this app open.';
+  const said = [...net.declined].map(name => ` ${name} declined.`).join('');
+  $('inviteStatus').textContent = (names.length ? `Accepted: ${names.join(', ')}. ` : 'Waiting for your friend. Keep this app open. ')
+    + (plan?.time ? `The game starts by itself on ${whenText(plan.time)}.` : names.length ? 'Start the game when you are ready.' : '') + said;
 };
 
 async function openInvite() {
   if (!invite) invite = newId();
+  net.gone?.destroy();
+  net.gone = null;
   save();
   $('inviteBtn').hidden = true;
   $('inviteBox').hidden = false;
+  renderPlan();
   $('inviteStatus').textContent = 'Making your invite…';
   clearTimeout(net.retry);
   if (net.peer && !net.peer.destroyed) { if (net.peer.disconnected) net.peer.reconnect(); inviteStatus(); return; }
@@ -1254,11 +1319,13 @@ async function openInvite() {
 function endInvite() {
   clearTimeout(net.retry);
   for (const friend of net.friends.keys()) friend.send({ type: 'bye' });
+  if (invite) deleted = invite;
   const peer = net.peer;
-  setTimeout(() => peer?.destroy(), 500);
+  setTimeout(() => { peer?.destroy(); tellDeleted(); }, 500);
   net.peer = null;
   net.friends.clear();
-  invite = null;
+  net.declined.clear();
+  invite = plan = null;
   const online = new Set(roster.filter(p => p.online).map(p => p.id));
   roster = roster.filter(p => !online.has(p.id));
   order = order.filter(id => !online.has(id));
@@ -1267,8 +1334,30 @@ function endInvite() {
   $('inviteQr').replaceChildren();
 }
 
+async function tellDeleted() {
+  if (!deleted || GUEST || HELPER || net.gone) return;
+  try { await loadPeer(); } catch { return; }
+  const peer = net.gone = new Peer('darts501-play-' + deleted);
+  peer.on('connection', friend => friend.on('open', () => friend.send({ type: 'bye' })));
+  peer.on('disconnected', () => { if (!peer.destroyed) peer.reconnect(); });
+  peer.on('error', () => {
+    if (peer.open) return;
+    peer.destroy();
+    net.gone = null;
+    setTimeout(tellDeleted, 4000);   // the invite's old connection may not have closed yet
+  });
+}
+
 // Only well-formed messages from a friend are acted on
 function fromFriend(friend, data) {
+  const clean = name => String(name).replace(/[\u0000-\u001f]/g, '').trim().slice(0, 20) || 'Friend';
+  if (data?.type === 'decline') {
+    net.declined.add(clean(data.name));
+    net.friends.delete(friend);
+    inviteStatus();
+    popUp('Invite declined', `${clean(data.name)} can't play`);
+    return;
+  }
   if (data?.type === 'hello') {
     if (typeof data.id !== 'string' || !/^[a-z0-9]{6,40}$/.test(data.id)) return;
     const id = 'net-' + data.id;
@@ -1276,7 +1365,7 @@ function fromFriend(friend, data) {
     if (!net.friends.has(friend) && net.friends.size >= MAX_FRIENDS) { friend.send({ type: 'full' }); return; }
     let player = roster.find(p => p.id === id);
     if (!player) {
-      const wanted = String(data.name).replace(/[\u0000-\u001f]/g, '').trim().slice(0, 20) || 'Friend';
+      const wanted = clean(data.name);
       let name = wanted;
       for (let n = 2; roster.some(p => p.name === name); n++) name = `${wanted} ${n}`;
       player = { id, name, online: true };
@@ -1284,9 +1373,10 @@ function fromFriend(friend, data) {
       order.push(id);
     }
     net.friends.set(friend, { id, name: player.name });
+    net.declined.delete(player.name);
     inviteStatus();
     // a game with nothing thrown yet can simply start again with them in it
-    if (game && game.winner === null && !game.vs && !game.darts.length && !game.log?.length && game.players.every(p => p.name !== player.name)) {
+    if (!plan?.time && game && game.winner === null && !game.vs && !game.darts.length && !game.log?.length && game.players.every(p => p.name !== player.name)) {
       newGame([...game.players.map(p => ({ name: p.name })), { name: player.name }], modeOf(game), game.rounds ? { rounds: game.rounds, best: null } : {});
     } else update();
     return;
@@ -1319,7 +1409,11 @@ function startGuest() {
   document.body.classList.add('guest');
   $('guest').hidden = false;
   $('welcome').hidden = true;
-  let connection = null, peer = null, timer = null, ended = false, mult = 1, name = '';
+  let connection = null, peer = null, timer = null, ended = false, mult = 1, name = '', declining = false;
+  const starts = Number(GUEST_TIME) || null;
+  $('guestPlan').textContent = GUEST_MODE || starts ? `You're invited: ${planText(GUEST_MODE, starts)}.` : "You're invited to play.";
+  $('guestCal').hidden = !starts || starts < Date.now();
+  $('guestCal').onclick = () => addToCalendar(GUEST_MODE, starts, location.href);
   const status = text => { $('guestStatus').textContent = text; };
   const send = data => { if (connection?.open) connection.send(data); };
   const buttons = [];
@@ -1342,7 +1436,7 @@ function startGuest() {
     pad.hidden = true;
     $('guestScores').replaceChildren();
     $('guestDarts').textContent = '';
-    if (!state) { status(`You're in as ${you}. Waiting for your friend to start the game.`); return; }
+    if (!state) { status(`You're in as ${you}. ` + (starts > Date.now() ? `The game starts on ${whenText(starts)}.` : 'Waiting for your friend to start the game.')); return; }
     const playing = state.players.some(p => p.name === you);
     const turn = !state.over && state.current === you;
     $('guestTitle').textContent = state.title;
@@ -1373,10 +1467,28 @@ function startGuest() {
     mineNow.on('error', again);
     mineNow.on('open', () => {
       connection = mineNow.connect('darts501-play-' + GUEST, { reliable: true });
-      connection.on('open', () => { connection.send({ type: 'hello', id: me.id, name }); status(`Joined as ${name}. Waiting for the game…`); });
+      connection.on('open', () => {
+        if (declining) {
+          connection.send({ type: 'decline', name });
+          ended = true;
+          status('You declined. Your friend has been told.');
+          setTimeout(() => mineNow.destroy(), 1500);
+          return;
+        }
+        connection.send({ type: 'hello', id: me.id, name });
+        status(`Joined as ${name}. Waiting for the game…`);
+      });
       connection.on('close', again);
       connection.on('data', data => {
-        if (data?.type === 'bye') { ended = true; pad.hidden = true; status('Your friend has ended the invite.'); peer.destroy(); }
+        if (data?.type === 'bye') {
+          ended = true;
+          pad.hidden = $('guestJoin').hidden = true;
+          $('guestCal').hidden = true;
+          status('This invite has been deleted. That game is off.');
+          popUp('Invite deleted', 'Your friend has called the game off');
+          navigator.vibrate?.([200, 100, 200]);
+          peer.destroy();
+        }
         else if (data?.type === 'full') { ended = true; status('That game is full.'); peer.destroy(); }
         else if (data?.type === 'state') show(data.game, data.you);
         else if (data?.type === 'victory') { navigator.vibrate?.([200, 100, 200, 100, 600]); victory(); status('You win! 🏆'); }
@@ -1385,7 +1497,8 @@ function startGuest() {
   }
 
   $('guestName').value = me.guestName || roster.find(p => !p.online)?.name || '';
-  $('guestBtn').onclick = () => {
+  const answer = no => {
+    declining = no;
     name = $('guestName').value.trim();
     if (!name) { status('Type your name first.'); return; }
     me.guestName = name;
@@ -1394,6 +1507,8 @@ function startGuest() {
     $('guestJoin').hidden = true;
     connect();
   };
+  $('guestBtn').onclick = () => answer(false);
+  $('guestNo').onclick = () => answer(true);
   // phones pause a web page in the background: reconnect on return
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible' && name && !ended && !connection?.open) connect();
@@ -1401,10 +1516,24 @@ function startGuest() {
 }
 
 $('inviteBtn').onclick = openInvite;
-$('inviteEnd').onclick = () => { endInvite(); update(); };
+$('inviteMode').onchange = $('inviteTime').onchange = choosePlan;
+$('inviteCal').onclick = () => addToCalendar(plan.mode, plan.time, inviteLink());
+setInterval(checkPlan, 1000);
+$('inviteEnd').onclick = async () => {
+  if (!confirm('Delete this invite?')) return;
+  const text = `I've deleted the darts invite${plan?.time ? ` for ${whenText(plan.time)}` : ''}, so that game is off.`;
+  endInvite();
+  update();
+  // anyone with the app closed can only be told by a message: offer one ready to send
+  if (navigator.share) { try { await navigator.share({ title: 'Darts', text }); } catch {} return; }
+  try { await navigator.clipboard.writeText(text); popUp('Invite deleted', 'A message for your friends is copied, ready to paste'); }
+  catch { prompt('Send this to your friends:', text); }
+};
 $('inviteSend').onclick = async () => {
   const link = inviteLink();
-  if (navigator.share) { try { await navigator.share({ title: 'Darts', text: 'Play darts with me', url: link }); } catch {} return; }
+  if (!plan) choosePlan();
+  const text = `Play darts with me: ${planText(plan.mode, plan.time)}. Open the link to accept or decline.`;
+  if (navigator.share) { try { await navigator.share({ title: 'Darts', text, url: inviteLink() }); } catch {} return; }
   try { await navigator.clipboard.writeText(link); $('inviteSend').textContent = 'Link copied. Paste it to your friend'; }
   catch { prompt('Send this link to your friend:', link); }
 };
@@ -3797,6 +3926,7 @@ if (HELPER) startHelper();
 else if (GUEST) startGuest();
 else {
   if (invite) openInvite();
+  else tellDeleted();
   if (autocount && game && game.winner === null) startCamera();
 }
 // A newer version replaces this one by itself, so the app never has to be added again.
