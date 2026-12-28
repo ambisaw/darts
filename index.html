@@ -281,7 +281,8 @@
   </div>
     <div class="card" id="quickCard" hidden>
       <h2>Quick game</h2>
-      <label class="muted">Who is playing?<select id="quickPlayer"></select></label>
+      <p class="muted">Who is playing? Tick as many as you like.</p>
+      <div id="quickPlayers"></div>
       <label class="muted">Rounds<select id="quickRounds"></select></label>
       <p class="muted" id="quickInfo"></p>
       <button class="primary" id="quickBtn">Play quick game</button>
@@ -327,6 +328,8 @@
           <option value="right">To the right of the board</option>
           <option value="below">Below the board</option>
         </select>
+        <label for="camTurn">Turn the circle (line the 20 up with your board)</label>
+        <input type="range" id="camTurn" min="-180" max="180" step="1" value="0" style="width:100%">
         <p id="camStatus" role="status"></p>
         <div id="fixes"></div>
         <div class="view" id="camView"><video id="video" playsinline muted autoplay></video><canvas id="overlay"></canvas></div>
@@ -457,7 +460,7 @@ function throwOther(number, mult) {
   } else if (mode === 'high' || mode === 'quick') {
     (game.log ||= []).push({ p: game.current, number, mult });
     player.score += number * mult;
-    if (mode === 'quick' && game.darts.length === 3 && player.turns + 1 >= game.rounds) game.winner = game.current;
+    if (mode === 'quick' && game.players.length === 1 && game.darts.length === 3 && player.turns + 1 >= game.rounds) game.winner = game.current;
   } else if (mode === 'shanghai') {
     const round = shanghaiRound(player);
     (game.log ||= []).push({ p: game.current, number, mult });
@@ -490,6 +493,11 @@ function throwOther(number, mult) {
       const leaders = game.players.filter(o => o.score === top);
       if (leaders.length === 1) game.winner = game.players.indexOf(leaders[0]);
     }
+    if (mode === 'quick' && game.players.length > 1 && lastInRound && player.turns + 1 >= game.rounds) {
+      const top = Math.max(...game.players.map(o => o.score));
+      const leaders = game.players.filter(o => o.score === top);
+      if (leaders.length === 1) game.winner = game.players.indexOf(leaders[0]);
+    }
     if (mode === 'shanghai' && lastInRound && player.turns + 1 >= 7) {
       const top = Math.max(...game.players.map(o => o.score));
       const leaders = game.players.filter(o => o.score === top);
@@ -509,7 +517,7 @@ function throwOther(number, mult) {
 // Your highest total in a finished quick game of this length, or null if there is none
 function personalBest(name, rounds) {
   const finished = game && game.winner !== null ? [...past, game] : past;
-  const totals = finished.filter(g => modeOf(g) === 'quick' && g.rounds === rounds && g.players[0].name === name)
+  const totals = finished.filter(g => modeOf(g) === 'quick' && g.players.length === 1 && g.rounds === rounds && g.players[0].name === name)
     .map(g => g.players[0].score);
   return totals.length ? Math.max(...totals) : null;
 }
@@ -524,15 +532,19 @@ function bestVerdict() {
   return `${best - score} short of your personal best of ${best}.`;
 }
 
-function startQuick(name, rounds) {
-  newGame([{ name }], 'quick', { rounds, best: personalBest(name, rounds) });
+// Alone you play against your personal best; with others the most points wins
+function startQuick(names, rounds) {
+  newGame(names.map(name => ({ name })), 'quick', { rounds, best: names.length === 1 ? personalBest(names[0], rounds) : null });
 }
 
+const ticked = () => order.filter(id => roster.some(p => p.id === id));
+
 function renderQuickInfo() {
-  const player = roster.find(p => p.id === $('quickPlayer').value);
-  $('quickBtn').disabled = !player;
-  if (!player) { $('quickInfo').textContent = 'Add a player on the Play tab first.'; return; }
-  const best = personalBest(player.name, Number($('quickRounds').value));
+  const names = ticked().map(nameOf), rounds = Number($('quickRounds').value);
+  $('quickBtn').disabled = !names.length;
+  if (!names.length) { $('quickInfo').textContent = roster.length ? 'Tick who is playing.' : 'Add a player on the Play tab first.'; return; }
+  if (names.length > 1) { $('quickInfo').textContent = `${names.length} players. The most points after ${rounds} round${rounds > 1 ? 's' : ''} wins.`; return; }
+  const best = personalBest(names[0], rounds);
   $('quickInfo').textContent = best === null ? 'No personal best yet. This game will set it.' : `Personal best to beat: ${best}`;
 }
 
@@ -593,15 +605,20 @@ function renderSetup() {
   if (roster.some(p => p.id === chosen)) $('vsPlayer').value = chosen;
   renderVsInfo();
 
-  const quick = $('quickPlayer').value;
-  $('quickPlayer').replaceChildren(...roster.map(p => el('option', { value: p.id, textContent: p.name })));
-  if (roster.some(p => p.id === quick)) $('quickPlayer').value = quick;
+  $('quickPlayers').replaceChildren(...roster.map(p => {
+    const box = el('input', { type: 'checkbox', checked: order.includes(p.id) });
+    box.onchange = () => {
+      order = box.checked ? [...order, p.id] : order.filter(id => id !== p.id);
+      update();
+    };
+    return el('label', { className: 'row item' }, box, ' ' + p.name);
+  }));
   renderQuickInfo();
 }
 
 for (let n = 1; n <= 7; n++) $('quickRounds').append(el('option', { value: n, textContent: n, selected: n === 3 }));
-$('quickPlayer').onchange = $('quickRounds').onchange = renderQuickInfo;
-$('quickBtn').onclick = () => startQuick(nameOf($('quickPlayer').value), Number($('quickRounds').value));
+$('quickRounds').onchange = renderQuickInfo;
+$('quickBtn').onclick = () => { startQuick(ticked().map(nameOf), Number($('quickRounds').value)); if (speak && game) startListening(); };
 
 function swap(a, b) {
   [order[a], order[b]] = [order[b], order[a]];
@@ -964,7 +981,7 @@ function renderGame() {
     + (playing === 'bobs' ? ` · round ${bobsRound(now)} of 20 · hit D${bobsRound(now)}` : '')
     + (playing === 'high' ? ` · round ${now.turns + 1} of ${Math.max(ROUNDS, now.turns + 1)}` : '')
     + (playing === 'shanghai' ? ` · round ${shanghaiRound(now)} of 7 · hit ${shanghaiRound(now)}` : '')
-    + (playing === 'quick' ? ` · round ${now.turns + 1} of ${game.rounds}` + (game.best === null ? '' : ` · best ${game.best}`) : '')
+    + (playing === 'quick' ? ` · round ${now.turns + 1} of ${Math.max(game.rounds, now.turns + 1)}` + (game.best === null ? '' : ` · best ${game.best}`) : '')
     + (game.vs ? ` (computer average: ${game.vs.average.toFixed(0)})` : '');
   if (playing === 'bobs') multiplier = 2;   // every number button is the double
   $('darts').replaceChildren(...[0, 1, 2].map(i => el('div', { textContent: game.darts[i] || '–' })));
@@ -1006,12 +1023,13 @@ function renderResults() {
     : playing === 'clock' ? `${p.score} of 21 hit`
     : playing === 'cricket' ? `${p.score} points, ${CRICKET.filter(n => p.marks[n] === 3).length} of 7 closed`
     : `${p.score} points`;
+  const solo = playing === 'quick' && game.players.length === 1;
   const undo = el('button', { textContent: 'Undo last dart' });
   undo.onclick = $('undoBtn').onclick;
   $('results').replaceChildren(
-    el('h2', { textContent: playing !== 'quick' ? `${winner.name} wins!`
+    el('h2', { textContent: !solo ? `${winner.name} wins!`
       : beatBest(game) ? 'New personal best!' : `${winner.name}: ${winner.score} points` }),
-    el('p', { textContent: playing === 'quick' ? bestVerdict()
+    el('p', { textContent: solo ? bestVerdict()
       : `${MODES[playing][0]}: ${winner.name} ${isX01(game) ? `scored all ${start} points` : `finished with ${summary(winner)}`}.` }),
     ...ranked.map(p => el('div', { className: 'row item' },
       el('strong', { className: 'name', textContent: p.name }),
@@ -1093,7 +1111,7 @@ async function keepAwake() {
 
 $('flameBtn').onclick = () => $('flame').hidden = true;
 $('undoBtn').onclick = () => { $('wellDone').hidden = true; game = history.pop(); multiplier = 1; cameraResync(); update(); };
-$('startBtn').onclick = startGame;
+$('startBtn').onclick = () => { startGame(); if (speak && game) startListening(); };
 $('doubleBox').checked = doubleOut;
 $('doubleBox').onchange = () => { doubleOut = $('doubleBox').checked; save(); };
 $('shuffleBtn').onclick = () => {
@@ -1168,61 +1186,131 @@ function parseDarts(text) {
   return mult === 1 && darts.length ? darts : null;
 }
 
-function heard(text) {
-  const darts = parseDarts(text);
-  if (!darts) {
-    $('speakStatus').textContent = `Heard "${text}". Say each dart, like "triple twenty, five, miss".`;
+// What one dart worth this many points must have been; null if no single dart scores it
+function dartWorth(points) {
+  if (points <= 20 || points === 25 || points === 50) return [points, 1];
+  if (points <= 40 && points % 2 === 0) return [points / 2, 2];
+  return points <= 60 && points % 3 === 0 ? [points / 3, 3] : null;
+}
+
+// Only what follows the word "score" counts: "score 60", "score miss", "score triple twenty".
+// Returns the darts, or null when it was not meant for the app.
+function scoreCommand(text) {
+  const words = text.toLowerCase().trim().replace(/[.,!?]/g, ' ');
+  const match = /^(?:scores?|scor|skor|sore)\b(.*)$/.exec(words);
+  if (!match) return null;
+  const darts = [];
+  for (const part of match[1].split(/\b(?:scores?)\b/)) {
+    const said = part.trim()
+      // what phones often write when someone says "miss"
+      .replace(/\b(?:mis|mist|mess|missed|missy|ms|mrs|myth|nothing|none|no score|nil|zero|oh)\b/g, 'miss');
+    if (!said) continue;
+    const value = /^\d+$/.test(said) ? Number(said) : null;
+    const found = value !== null ? (dartWorth(value) && [dartWorth(value)]) : parseDarts(said);
+    if (!found) return [];
+    darts.push(...found);
+  }
+  return darts;
+}
+
+// Takes the phone's guesses, best first, and uses the first one that makes sense
+function heard(guesses) {
+  if (!speak || !game || game.winner !== null || computerTurn()) return;
+  if (guesses.some(g => /^\s*scores? (undo|go back)\W*$/i.test(g))) {
+    if (!history.length) return;
+    $('undoBtn').click();
+    $('speakStatus').textContent = 'Taken back.';
     return;
   }
+  const commands = guesses.map(scoreCommand).filter(c => c !== null);
+  if (!commands.length) return;   // ordinary talk: ignore it
+  const darts = commands.find(c => c.length);
+  if (!darts) { $('speakStatus').textContent = 'Not counted. Say “score”, then what one dart scored.'; return; }
   let counted = 0;
   for (const [number, mult] of darts) {
     throwDart(number, mult);
     counted++;
     if (game.winner !== null || !game.darts.length) break;  // turn over: the rest belongs to nobody
   }
-  $('speakStatus').textContent = `Heard "${text}". ${counted < darts.length ? `Only ${counted} counted, as the turn ended. ` : ''}Wrong? Press Undo.`;
+  $('speakStatus').textContent = `Counted. ${counted < darts.length ? 'The turn ended, so the rest was left out. ' : ''}Wrong? Press Undo.`;
 }
+
+const LISTENING = 'Listening. Say “score” and then the number, like “score 20” or “score miss”. “Score undo” takes one back.';
 
 function renderSpeak() {
   $('speakPanel').hidden = !speak || computerTurn();
   $('camBtn').hidden = speak;  // voice is used in place of the camera
   $('speakBtn').disabled = !Recognition;
   if (!Recognition) $('speakStatus').textContent = "This browser can't listen. Use the number buttons.";
-  $('speakBtn').textContent = listener ? 'Listening… press to stop' : 'Press and say your score';
+  if (listener && (!speak || !game || game.winner !== null)) stopListening();
+  $('speakBtn').textContent = listener ? 'Listening… press to stop' : 'Start listening';
+}
+
+function stopListening() {
+  const r = listener;
+  listener = null;
+  r?.abort();
+}
+
+// Keeps listening until stopped, so the phone need not be touched between darts
+function startListening() {
+  if (listener || !Recognition || !speak) return;
+  const r = new Recognition();
+  let failed = false, began = 0;
+  r.lang = navigator.language?.startsWith('en') ? navigator.language : 'en-GB';
+  r.continuous = true;
+  r.maxAlternatives = 5;
+  r.onresult = e => {
+    if (listener !== r || window.speechSynthesis?.speaking) return;   // do not act on the app's own call-outs
+    for (let i = e.resultIndex; i < e.results.length; i++) {
+      if (e.results[i].isFinal !== false) heard(Array.from(e.results[i], guess => guess.transcript));
+    }
+  };
+  r.onerror = e => {
+    if (listener !== r || e.error === 'no-speech' || e.error === 'aborted') return;
+    failed = true;
+    $('speakStatus').textContent = ['not-allowed', 'service-not-allowed'].includes(e.error)
+      ? 'Allow the microphone and speech recognition for this page, then try again.'
+      : "Couldn't listen just now. Press to try again, or use the number buttons.";
+  };
+  r.onend = () => {   // phones stop listening after a pause: start again
+    if (listener !== r) return;
+    if (!failed && Date.now() - began > 1000) {
+      try { began = Date.now(); r.start(); return; } catch {}
+    }
+    listener = null;
+    renderSpeak();
+  };
+  listener = r;
+  $('speakStatus').textContent = LISTENING;
+  try { began = Date.now(); r.start(); } catch { listener = null; }
+  renderSpeak();
 }
 
 $('speakBtn').onclick = () => {
-  if (listener) { listener.abort(); listener = null; renderSpeak(); return; }
+  if (listener) { stopListening(); renderSpeak(); return; }
   window.speechSynthesis?.cancel();  // so it does not hear the call-out
-  const turn = () => JSON.stringify(game && [game.current, game.darts, game.winner]);
-  const started = turn();
-  const r = new Recognition();
-  r.lang = navigator.language?.startsWith('en') ? navigator.language : 'en-GB';
-  r.onresult = e => {
-    if (listener !== r) return;
-    listener = null;
-    // ignore it if the game has moved on while listening
-    if (turn() === started) heard(e.results[0][0].transcript.trim());
-    renderSpeak();
-  };
-  r.onerror = e => {
-    if (listener !== r) return;
-    $('speakStatus').textContent = ['not-allowed', 'service-not-allowed'].includes(e.error)
-      ? 'Allow the microphone and speech recognition for this page, then try again.'
-      : e.error === 'no-speech' ? "Didn't hear anything. Press and try again."
-      : "Couldn't listen just now. Use the number buttons.";
-  };
-  r.onend = () => { if (listener === r) { listener = null; renderSpeak(); } };
-  listener = r;
-  $('speakStatus').textContent = 'Say up to three darts, like "triple twenty, five, miss".';
-  try { r.start(); } catch { listener = null; }
-  renderSpeak();
+  startListening();
 };
+
+// Phones carry several voices and the first one is often the most robotic: pick the most natural
+function niceVoice(voices) {
+  const worth = v => (/natural|neural|premium|enhanced/i.test(v.name) ? 8 : 0)
+    + (/google uk english/i.test(v.name) ? 6 : /\b(serena|kate|daniel|arthur|martha|stephanie)\b/i.test(v.name) ? 4 : /\b(samantha|karen|moira)\b|google us english/i.test(v.name) ? 3 : 0)
+    + (/en[-_]GB/i.test(v.lang) ? 2 : 0)
+    - (/compact|eloquence|espeak/i.test(v.name + v.voiceURI) ? 3 : 0);
+  return voices.filter(v => /^en/i.test(v.lang)).sort((a, b) => worth(b) - worth(a))[0] || null;
+}
+window.speechSynthesis?.getVoices();   // ask early: the list arrives a moment later
 
 function say(text) {
   if (!text || !voice || !window.speechSynthesis) return;
   speechSynthesis.cancel();
-  speechSynthesis.speak(new SpeechSynthesisUtterance(text.replace(/[^\p{L}\p{N}\s.,'!]/gu, '')));
+  const words = new SpeechSynthesisUtterance(text.replace(/[^\p{L}\p{N}\s.,'!]/gu, ''));
+  const chosen = niceVoice(speechSynthesis.getVoices());
+  if (chosen) { words.voice = chosen; words.lang = chosen.lang; }
+  words.rate = 0.95;
+  speechSynthesis.speak(words);
 }
 for (const button of $('modeList').querySelectorAll('button')) button.onclick = () => {
   const value = button.dataset.mode;
@@ -1242,7 +1330,7 @@ $('rematchBtn').onclick = () => {
   const previous = game, vs = game.vs;
   game = null;           // already archived, so don't count it twice
   if (vs) startComputer(vs.id, vs.factor, previous.mode || '501');
-  else if (previous.mode === 'quick') startQuick(previous.players[0].name, previous.rounds);
+  else if (previous.mode === 'quick') startQuick(previous.players.map(p => p.name), previous.rounds);
   else newGame(previous.players.map(p => ({ name: p.name })), previous.mode || '501');
 };
 $('quitBtn').onclick = () => {
@@ -1438,9 +1526,11 @@ function solve(rows) {
 // The ellipse through the outer edge of a shape: { x, y, a, b, angle }
 function outerEllipse(shape, w) {
   const points = shape.map(i => [i % w, (i / w) | 0]);
-  const xs = points.map(p => p[0]), ys = points.map(p => p[1]);
-  const cx = (Math.min(...xs) + Math.max(...xs)) / 2, cy = (Math.min(...ys) + Math.max(...ys)) / 2;
-  const scale = Math.max(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys)) / 2;
+  // a board close up has too many points to hand to Math.min in one go
+  let left = Infinity, right = -Infinity, top = Infinity, bottom = -Infinity;
+  for (const [x, y] of points) { left = Math.min(left, x); right = Math.max(right, x); top = Math.min(top, y); bottom = Math.max(bottom, y); }
+  const cx = (left + right) / 2, cy = (top + bottom) / 2;
+  const scale = Math.max(right - left, bottom - top) / 2;
   if (scale < 30) return null;
   const far = new Array(180);
   for (const [px, py] of points) {
@@ -1664,6 +1754,80 @@ function difference(a, b, exact = false) {
   }
   return pixels;
 }
+
+const NEAR = [[-1, -1], [0, -1], [1, -1], [-1, 0], [1, 0], [-1, 1], [0, 1], [1, 1]];
+// A phone on a stand trembles, and its exposure drifts. Lines the new picture up with the old one
+// (to a fraction of a pixel) and evens the brightness, so only real changes are left.
+function steady(frame, reference) {
+  const w = grabber.width, h = grabber.height;
+  const light = (data, i) => (data[4 * i] * 3 + data[4 * i + 1] * 6 + data[4 * i + 2]) / 10;
+  let dx = 0, dy = 0, gain = 1, lift = 0;
+  const at = (i, x, y, c) => {   // the new picture at (x - dx, y - dy), between pixels
+    const u = Math.min(w - 1.001, Math.max(0, x - dx)), v = Math.min(h - 1.001, Math.max(0, y - dy));
+    const x0 = u | 0, y0 = v | 0, fx = u - x0, fy = v - y0, k = 4 * (y0 * w + x0) + c;
+    return (frame[k] * (1 - fx) + frame[k + 4] * fx) * (1 - fy) + (frame[k + 4 * w] * (1 - fx) + frame[k + 4 * w + 4] * fx) * fy;
+  };
+  // zoomed in on a distant board, a tremble is several pixels: find the whole pixels first
+  const cost = (mx, my) => {
+    let sum = 0;
+    for (let y = 16; y < h - 16; y += 4) for (let x = 16; x < w - 16; x += 4) {
+      const i = y * w + x;
+      if (cam.mask[i]) sum += Math.min(60, Math.abs(light(frame, i - my * w - mx) - light(reference, i)));
+    }
+    return sum;
+  };
+  const stayed = cost(0, 0);
+  let best = stayed, whole = [0, 0];
+  const attempt = (mx, my) => { const c = cost(mx, my); if (c < best) { best = c; whole = [mx, my]; } };
+  for (let my = -12; my <= 12; my += 2) for (let mx = -12; mx <= 12; mx += 2) attempt(mx, my);
+  const [nx, ny] = whole;
+  for (let my = -1; my <= 1; my++) for (let mx = -1; mx <= 1; mx++) attempt(nx + mx, ny + my);
+  if (best < stayed * 0.85) [dx, dy] = whole;
+
+  for (let round = 0; round < 3; round++) {
+    const A = Array.from({ length: 4 }, () => [0, 0, 0, 0, 0]);
+    for (let y = 2; y < h - 2; y += 2) for (let x = 2; x < w - 2; x += 2) {
+      const i = y * w + x;
+      if (!cam.mask[i]) continue;
+      const old = light(reference, i);
+      const now = ((3 * at(i, x, y, 0) + 6 * at(i, x, y, 1) + at(i, x, y, 2)) / 10 - lift) / gain;
+      const error = now - old;
+      if (Math.abs(error) > (round ? 50 : 100)) continue;   // a dart or a hand, not a tremble
+      const row = [(light(reference, i + 1) - light(reference, i - 1)) / 2, (light(reference, i + w) - light(reference, i - w)) / 2, old / 100, 1];
+      for (let r = 0; r < 4; r++) {
+        for (let c = 0; c < 4; c++) A[r][c] += row[r] * row[c];
+        A[r][4] += row[r] * error;
+      }
+    }
+    for (let c = 0; c < 4; c++) {
+      A[c][c] += 1e-3;
+      for (let r = 0; r < 4; r++) {
+        if (r === c) continue;
+        const f = A[r][c] / A[c][c];
+        for (let k = c; k < 5; k++) A[r][k] -= f * A[c][k];
+      }
+    }
+    const [mx, my, more, extra] = A.map((row, i) => row[4] / row[i]);
+    dx += mx; dy += my;
+    lift += gain * extra;
+    gain *= 1 + more / 100;
+  }
+  if (!(Math.hypot(dx, dy) < 18 && Math.abs(gain - 1) < 0.3 && Math.abs(lift) < 50)) return frame;
+  if (Math.hypot(dx, dy) < 0.1 && Math.abs(gain - 1) < 0.01 && Math.abs(lift) < 2) return frame;
+  const out = frame.slice();
+  for (let y = 0, i = 0; y < h; y++) for (let x = 0; x < w; x++, i++) {
+    for (let c = 0; c < 3; c++) out[4 * i + c] = (at(i, x, y, c) - lift) / gain;
+    // whatever still differs, but matches a neighbouring spot, is a wire edge wobbling and not something new
+    if (changedAt(out, reference, i) && NEAR.some(([nx, ny]) => x + nx >= 0 && x + nx < w && y + ny >= 0 && y + ny < h
+      && !changedAt(out, reference, i, i + ny * w + nx))) {
+      for (let c = 0; c < 3; c++) out[4 * i + c] = reference[4 * i + c];
+    }
+  }
+  return out;
+}
+
+// Lining pictures up is slow work for a phone, so only do it when they differ
+const settled = (frame, reference) => difference(frame, reference).size > STILL ? steady(frame, reference) : frame;
 
 // The biggest joined-up patch of changed pixels, as [x, y] points (empties the set)
 function largestPatch(pixels) {
@@ -2174,18 +2338,20 @@ const effectFor = value => value >= 1000 ? 'win' : value >= 200 || value === 50 
 
 function cameraTick() {
   if (cameraPaused() || (cam.manual && !cam.matrix) || !$('video').videoWidth) return;
-  const frame = grab();
+  let frame = grab();
   if (!cam.matrix) { lookForBoard(frame); return; }
-  const moving = !cam.previous || difference(frame, cam.previous).size > STILL;
+  const moving = !cam.previous || difference(settled(frame, cam.previous), cam.previous).size > STILL;
   cam.previous = frame;
   if (moving) { cam.still = 0; return; }
   if (++cam.still < 3) return;              // wait until the dart has stopped wobbling
 
   followCamera(frame);
+  frame = settled(frame, cam.reference);
   if (difference(frame, cam.reference).size > cam.area * 0.04 && boardMoved(frame)) return;
   const fromEmpty = cam.empty ? difference(frame, cam.empty).size : Infinity;
   if (cam.waiting) {
-    if (fromEmpty < SMALLEST) { cameraReady(frame); return; }
+    // a real board never looks exactly as before; what matters is that nothing dart-sized is left
+    if (cam.empty && largestPatch(difference(frame, cam.empty)).length < SMALLEST) { cameraReady(frame); return; }
     cameraStatus('Take the darts out of the board.');
     return;
   }
@@ -2201,20 +2367,27 @@ function cameraTick() {
     cameraStatus('The camera moved. Check the last score, and keep the phone still.');
     return;
   }
-  if (solid < SMALLEST) return;
+  if (solid < SMALLEST) {
+    if (solid > 8) cameraStatus('Something small changed, too small to count. If that was a dart, add more light or move the phone closer.');
+    return;
+  }
   const patch = largestPatch(difference(frame, cam.reference, true));
 
   const tip = dartTip(patch);
   cam.reference = frame;
-  drawOverlay(tip);
-  report(read(mapPoint(cam.matrix, tip)));
+  const spot = mapPoint(cam.matrix, tip);
+  if (!game.darts.length) cam.marks = [];
+  (cam.marks ||= []).push(spot);
+  drawOverlay();
+  report(read(spot));
 }
 
 // Uses a board position: the four points are where BOARD_POINTS appear in the picture
 function setBoard(points) {
   cam.points = points;
-  cam.matrix = homography(points, BOARD_POINTS);
-  cam.inverse = homography(BOARD_POINTS, points);
+  // the board as found, then turned by however much the user has turned the circle
+  cam.inverse = multiply(homography(BOARD_POINTS, points), spin(cam.angle || 0));
+  cam.matrix = homography(BOARD_POINTS.map(p => mapPoint(cam.inverse, p)), BOARD_POINTS);
   cam.mask = new Uint8Array(grabber.width * grabber.height);
   cam.area = 0;
   for (let i = 0; i < cam.mask.length; i++) {
@@ -2239,49 +2412,99 @@ function insideGuide(frame) {
   return out;
 }
 
+// How big the found board is compared with one that just fills the circle
+function boardSize(points) {
+  const [cx, cy] = mapPoint(homography(BOARD_POINTS, points), [0, 0]);
+  return points.reduce((sum, p) => sum + Math.hypot(p[0] - cx, p[1] - cy), 0) / 4 / (guide().r * 170 / 226);
+}
+
 // What to do to make the found board fit the circle, or '' when it does
 function fitAdvice(points) {
   const { x, y, r } = guide();
   const [cx, cy] = mapPoint(homography(BOARD_POINTS, points), [0, 0]);
-  const size = points.reduce((sum, p) => sum + Math.hypot(p[0] - cx, p[1] - cy), 0) / 4 / (r * 170 / 226);
+  const size = boardSize(points);
   if (size < 0.4) return 'Move a bit closer, so the board fills more of the outline.';
   if (size > 1.15) return 'Move back, so the whole board is inside the outline.';
   if (Math.hypot(cx - x, cy - y) > r * Math.max(0.2, 1.15 - size)) return 'Move the camera so the board is in the middle of the outline.';
   return '';
 }
 
+// The part of the video being looked at, in the video's own pixels
+const view = () => cam.crop || { x: 0, y: 0, w: $('video').videoWidth, h: $('video').videoHeight };
+const inVideo = ([x, y]) => { const c = view(); return [c.x + x * c.w / grabber.width, c.y + y * c.h / grabber.height]; };
+
+// While looking for the board: zoom to this fraction of the picture, centred on a spot in the video
+function lookAt(zoom, spot) {
+  const video = $('video'), w = video.videoWidth * zoom, h = video.videoHeight * zoom;
+  const [cx, cy] = spot || [video.videoWidth / 2, video.videoHeight / 2];
+  cam.zoom = zoom;
+  cam.candidate = null;
+  cam.crop = zoom < 1 ? { x: Math.min(video.videoWidth - w, Math.max(0, cx - w / 2)), y: Math.min(video.videoHeight - h, Math.max(0, cy - h / 2)), w, h } : null;
+  drawOverlay();
+}
+
 // Cuts the picture down to the board and its surround, so a small, distant board still has detail
 function zoomIn(points) {
-  const video = $('video'), scale = video.videoWidth / grabber.width;
-  const [cx, cy] = mapPoint(homography(BOARD_POINTS, points), [0, 0]);
-  const reach = Math.max(...points.map(p => Math.hypot(p[0] - cx, p[1] - cy))) * 290 / 170;
-  const x = Math.max(0, (cx - reach) * scale), y = Math.max(0, (cy - reach) * scale);
-  const w = Math.min(video.videoWidth, (cx + reach) * scale) - x, h = Math.min(video.videoHeight, (cy + reach) * scale) - y;
+  const video = $('video'), real = points.map(inVideo);
+  const [cx, cy] = mapPoint(homography(BOARD_POINTS, real), [0, 0]);
+  const reach = Math.max(...real.map(p => Math.hypot(p[0] - cx, p[1] - cy))) * 290 / 170;
+  const x = Math.max(0, cx - reach), y = Math.max(0, cy - reach);
+  const w = Math.min(video.videoWidth, cx + reach) - x, h = Math.min(video.videoHeight, cy + reach) - y;
   grabber.width = Math.round(640 * w / Math.max(w, h));
   grabber.height = Math.round(640 * h / Math.max(w, h));
   cam.crop = { x, y, w, h };
-  const inside = points.map(p => [(p[0] * scale - x) * grabber.width / w, (p[1] * scale - y) * grabber.height / h]);
+  const inside = real.map(p => [(p[0] - x) * grabber.width / w, (p[1] - y) * grabber.height / h]);
   const frame = grab();
   setBoard(refine(inside, colourMap(frame, grabber.width, grabber.height), grabber.width, grabber.height).points);
   return frame;
 }
 
-// Looks for the board until two looks in a row agree
+const ZOOMS = [1, 0.6, 0.36, 0.22, 0.14];   // the last is enough for a board 5 metres away
+
+// Looks for the board, zooming until it fills the circle, until two looks in a row agree
 function lookForBoard(frame) {
   if (cam.ticks++ % 3) return;
   const found = findBoard(insideGuide(frame), grabber.width, grabber.height);
-  const advice = found ? fitAdvice(found.points) : '';
-  if (advice) { cam.candidate = null; cameraStatus(advice); return; }
-  if (found && cam.candidate && furthest(found.points, cam.candidate) < 8) {
+  if (!found) {
+    cam.candidate = null;
+    let light = 0;
+    for (let i = 1; i < frame.length; i += 400) light += frame[i];
+    const dark = light / (frame.length / 400) < 45;
+    if (++cam.misses >= 2) {
+      cam.misses = 0;
+      cam.step = (cam.step + 1) % ZOOMS.length;
+      lookAt(ZOOMS[cam.step]);
+    }
+    if (dark) cameraStatus('It is too dark for the camera. Put a light on the board.');
+    else if (cam.ticks > 60) cameraStatus('Still looking. Put the board in the middle of the picture, numbers included, facing it as squarely as you can, in good light.');
+    return;
+  }
+  cam.misses = 0;
+  const size = boardSize(found.points);
+  const zoom = Math.min(1, Math.max(ZOOMS.at(-1) * 0.8, cam.zoom * size / 0.85));
+  if ((size < 0.65 || size > 1.05) && Math.abs(zoom / cam.zoom - 1) > 0.1) {
+    lookAt(zoom, inVideo(mapPoint(homography(BOARD_POINTS, found.points), [0, 0])));
+    cameraStatus('Found the board. Fitting the circle to it…');
+    return;
+  }
+  const advice = fitAdvice(found.points);
+  if (advice) {
+    cam.candidate = null;
+    // off centre: move the circle onto the board rather than asking for the phone to be moved
+    lookAt(cam.zoom, inVideo(mapPoint(homography(BOARD_POINTS, found.points), [0, 0])));
+    cameraStatus(advice);
+    return;
+  }
+  if (cam.candidate && furthest(found.points, cam.candidate) < 8) {
+    if (found.numbers) { cam.angle = 0; $('camTurn').value = 0; }
     const zoomed = zoomIn(found.points);
     cam.previous = null;
     cam.still = 0;
     cameraReady(zoomed);
-    cameraStatus(found.numbers ? 'Board found. Throw your dart.' : 'Board found. Check the 20 is marked in the right place, then throw.');
+    cameraStatus(found.numbers ? 'Board found. Throw your dart.' : 'Board found. If the 20 is marked in the wrong place, turn the circle. Then throw.');
     return;
   }
-  cam.candidate = found?.points;
-  if (!found && cam.ticks > 40) cameraStatus('Still looking. Fill the outline with the board, numbers included, facing it as squarely as you can, in good light.');
+  cam.candidate = found.points;
 }
 
 // A small bump of the phone: move everything remembered by the same few pixels
@@ -2328,6 +2551,7 @@ function boardMoved(frame) {
 }
 
 function cameraReady(frame = grab()) {
+  cam.marks = [];
   cam.empty = cam.reference = frame;
   cam.waiting = false;
   $('clearedBtn').hidden = true;
@@ -2346,7 +2570,7 @@ function cameraAfterDart(fromCamera) {
   if (game.darts.length === 0) tellHelpers('clear');
   else if (!fromCamera) tellHelpers('resync');   // scored by hand
   if (!cam.stream || !cam.matrix) return;
-  if (!fromCamera) cameraResync();
+  if (!fromCamera) { cameraResync(); cam.marks = []; drawOverlay(); }
   if (game.darts.length === 0) {           // the turn has passed on
     cam.waiting = true;
     $('clearedBtn').hidden = false;
@@ -2355,12 +2579,14 @@ function cameraAfterDart(fromCamera) {
 }
 
 // Shows the taps, the scoring rings as the app sees them, and the last dart found
-function drawOverlay(tip) {
+function drawOverlay() {
   const overlay = $('overlay'), ctx = overlay.getContext('2d');
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.clearRect(0, 0, overlay.width, overlay.height);
+  let scale = 1;   // lines stay the same thickness however far the picture is zoomed
   if (cam.crop) {
     const k = overlay.width / $('video').videoWidth;
+    scale = cam.crop.w * k / grabber.width;
     ctx.setTransform(cam.crop.w * k / grabber.width, 0, 0, cam.crop.h * k / grabber.height, cam.crop.x * k, cam.crop.y * k);
   }
   ctx.strokeStyle = ctx.fillStyle = '#f2c14e';
@@ -2368,14 +2594,20 @@ function drawOverlay(tip) {
   if (!cam.matrix) {
     if (cam.manual) { cam.taps.forEach(p => dot(p, 4)); return; }
     const { x, y, r } = guide();
-    ctx.lineWidth = 3;
-    ctx.setLineDash([10, 8]);
+    ctx.lineWidth = 3 / scale;
+    ctx.setLineDash([10 / scale, 8 / scale]);
     const side = camWhere === 'left' || camWhere === 'right';
     ctx.beginPath(); ctx.ellipse(x, y, r * (side ? 0.8 : 1), r * (camWhere === 'below' ? 0.82 : 1), 0, 0, 2 * Math.PI); ctx.stroke();
     ctx.setLineDash([]);
     ctx.lineWidth = 1;
+    const turn = (cam.angle || 0) * Math.PI / 180;
+    ctx.font = `bold ${22 / scale}px sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('20', x + 0.86 * r * Math.sin(turn), y - 0.86 * r * Math.cos(turn));
     return;
   }
+  ctx.lineWidth = Math.max(1, 1 / scale);
   const line = points => {
     ctx.beginPath();
     points.forEach((p, i) => ctx[i ? 'lineTo' : 'moveTo'](...mapPoint(cam.inverse, p)));
@@ -2388,7 +2620,14 @@ function drawOverlay(tip) {
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   for (const [number, angle] of [[20, 0], [6, 90], [3, 180], [11, 270]]) ctx.fillText(number, ...mapPoint(cam.inverse, at(197, angle * Math.PI / 180)));
-  if (tip) { ctx.fillStyle = '#ff2d2d'; dot(tip, 6); }
+  (cam.marks || []).forEach((spot, i) => {   // where each dart of this turn was seen to land
+    const at = mapPoint(cam.inverse, spot);
+    ctx.fillStyle = '#ff2d2d';
+    dot(at, 7 / scale);
+    ctx.fillStyle = '#fff';
+    ctx.font = `bold ${11 / scale}px sans-serif`;
+    ctx.fillText(i + 1, ...at);
+  });
 }
 
 const WHERE_TIPS = {
@@ -2396,6 +2635,12 @@ const WHERE_TIPS = {
   left: 'Stand the phone to the left, no more than halfway round to side-on.',
   right: 'Stand the phone to the right, no more than halfway round to side-on.',
   below: 'Put the phone below the board, tilted up at it.'
+};
+$('camTurn').oninput = () => {
+  cam.angle = +$('camTurn').value;
+  if (!cam.stream) return;
+  if (cam.matrix) setBoard(cam.points);
+  drawOverlay();
 };
 $('camWhere').value = camWhere;
 $('camWhere').onchange = () => {
@@ -2416,13 +2661,15 @@ function startSearch() {
   wholePicture();
   cam.matrix = cam.candidate = null;
   cam.manual = false;
-  cam.ticks = 0;
+  cam.ticks = cam.misses = cam.step = 0;
+  cam.zoom = 1;
+  cam.marks = [];
   cam.taps = [];
   cam.waiting = false;
   $('clearedBtn').hidden = true;
   $('handBtn').hidden = false;
   drawOverlay();
-  cameraStatus(`${WHERE_TIPS[camWhere]} Fit the dartboard inside the outline, with no darts in it.`);
+  cameraStatus(`${WHERE_TIPS[camWhere]} Point the middle of the picture at the dartboard, with no darts in it. The circle will fit itself to the board.`);
 }
 
 function startCalibration() {
@@ -2471,7 +2718,7 @@ async function startCamera() {
   cameraStatus('Starting the camera…');
   cam.starting = true;
   try {
-    cam.stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 1920 } } });
+    cam.stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 3840 }, height: { ideal: 2160 } } });
   } catch (error) {
     cameraStatus(cameraProblem(error));
     return;
@@ -2686,7 +2933,7 @@ function progress(games) {
   return [...people].filter(shown).flatMap(name => {
     const entries = byName.get(name) || [];
     const played = games.filter(g => g.players.some(p => p.name === name && !p.cpu));
-    const won = played.filter(g => modeOf(g) === 'quick' ? beatBest(g) : g.players[g.winner]?.name === name).length;
+    const won = played.filter(g => modeOf(g) === 'quick' && g.players.length === 1 ? beatBest(g) : g.players[g.winner]?.name === name).length;
     const list = entries.map(e => e.average);
     const card = el('div', { className: 'card' }, el('h2', { textContent: `${name}'s progress` }));
     const line = text => card.append(el('p', { textContent: text }));
@@ -2871,7 +3118,7 @@ function renderStats() {
       g.players.forEach((p, i) => {
         const key = `${p.name}|${modeOf(g)}`, row = wins.get(key) || [p.name, MODES[modeOf(g)][0], 0, 0];
         row[2]++;
-        if (modeOf(g) === 'quick' ? beatBest(g) : g.winner === i) row[3]++;
+        if (modeOf(g) === 'quick' && g.players.length === 1 ? beatBest(g) : g.winner === i) row[3]++;
         wins.set(key, row);
       });
     }
@@ -3055,7 +3302,7 @@ function myStats() {
   const name = owner().name;
   const all = game && game.winner !== null ? [...past, game] : past;
   const played = all.filter(g => g.players.some(p => p.name === name && !p.cpu));
-  const won = played.filter(g => modeOf(g) === 'quick' ? beatBest(g) : g.players[g.winner]?.name === name).length;
+  const won = played.filter(g => modeOf(g) === 'quick' && g.players.length === 1 ? beatBest(g) : g.players[g.winner]?.name === name).length;
   const games = scoresByName(all).get(name) || [];
   const turns = played.filter(isX01).flatMap(g => g.players.flatMap((p, i) => p.name === name ? turnsOf(g, i).filter(Boolean) : []));
   const big = n => turns.filter(t => t.scored >= n).length;
@@ -3205,9 +3452,23 @@ update();
 addFromAddress();
 if (HELPER) startHelper();
 else if (autocount && game && game.winner === null) startCamera();
+// A newer version replaces this one by itself, so the app never has to be added again.
+// Only between games, so nothing is interrupted.
+async function checkUpdate() {
+  if (HELPER || game || location.protocol !== 'https:') return;
+  try {
+    const head = await fetch(location.pathname, { method: 'HEAD', cache: 'no-store' });
+    const latest = Date.parse(head.headers.get('Last-Modified'));
+    if (!(latest > Date.parse(document.lastModified) + 5000) || sessionStorage.getItem('darts501update') === String(latest)) return;
+    sessionStorage.setItem('darts501update', latest);
+    await fetch(location.pathname, { cache: 'reload' });
+    if (!game) location.reload();
+  } catch {}   // offline: carry on with this version
+}
+checkUpdate();
 // the app may be left open overnight
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible' && !HELPER) { checkStreak(); update(); }
+  if (document.visibilityState === 'visible' && !HELPER) { checkStreak(); update(); checkUpdate(); }
 });
 </script>
 </body>
