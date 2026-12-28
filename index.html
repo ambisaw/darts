@@ -69,6 +69,8 @@
   #linkQr svg { display:block; width:100%; max-width:260px; margin:0 auto 8px; }
   body.helper > :not(#camPanel) { display:none !important; }
   body.helper #linkCamBtn { display:none; }
+  body.guest > :not(#guest) { display:none !important; }
+  #inviteQr svg, #linkQr svg { max-width:260px; width:100%; display:block; margin:8px auto; }
   #linkBox button { width:100%; margin:8px 0; }
   #reelBox button, #reel { width:100%; }
   #reelSave { display:block; text-align:center; margin-top:8px; padding:12px; border:1px solid var(--gold); border-radius:8px; color:var(--gold); font-weight:700; text-decoration:none; }
@@ -177,6 +179,7 @@
 
   <section id="stats" hidden></section>
 
+
   <section id="friendStats" hidden></section>
 
   <section id="share" hidden>
@@ -247,6 +250,7 @@
       <button data-mode="high">High Score</button>
       <button data-mode="shanghai">Shanghai</button>
       <button data-mode="bobs">Bob's 27 (doubles)</button>
+      <button data-mode="knockout">Knockout (you and 5 friends or more)</button>
       <button data-mode="quick">Quick game</button>
       <button data-mode="computer">Beat the computer</button>
       <button data-mode="target">Target game</button>
@@ -298,6 +302,30 @@
       <p class="muted" id="vsInfo"></p>
       <button class="primary" id="vsBtn">Play the computer</button>
     </div>
+    </div>
+  </section>
+
+  <div class="card" id="inviteCard" hidden>
+    <button id="inviteBtn">Invite friends to play online</button>
+    <div id="inviteBox" hidden>
+      <p class="muted" id="inviteStatus" role="status"></p>
+      <button class="primary" id="inviteSend">Send invite</button>
+      <div id="inviteQr"></div>
+      <button id="inviteEnd">Cancel invite</button>
+    </div>
+  </div>
+
+  <section id="guest" hidden>
+    <div class="card">
+      <h2 id="guestTitle">Play with a friend</h2>
+      <div id="guestJoin">
+        <label class="muted">Your name<input type="text" id="guestName" maxlength="20"></label>
+        <button class="primary" id="guestBtn">Join the game</button>
+      </div>
+      <p id="guestStatus" role="status"></p>
+      <div id="guestScores"></div>
+      <p id="guestDarts"></p>
+      <div id="guestPad" hidden></div>
     </div>
   </section>
 
@@ -398,6 +426,8 @@ let friends = saved.friends || [];
 // count: days in a row; day: the last day with a full game (or covered by a freeze); freezes held (2 at most);
 // game and great: the day each of today's freezes was earned
 let streak = saved.streak || { count: 0, day: 0, freezes: 0, game: 0, great: 0, note: '' };
+let invite = saved.invite || null;   // the code friends join with, while this game lasts
+const earned = saved.earned || {};   // "name|badge" for each one already announced
 let welcomed = !!saved.welcomed;   // the welcome screen is shown until Get started is pressed
 let opened = false;   // a game mode is filling the screen
 let extra = '';  // 'quick', 'computer' or 'target' when picked in the Game mode list
@@ -406,7 +436,7 @@ let multiplier = 1;
 
 function save() {
   if (HELPER) return;   // a helper camera keeps nothing of its own
-  try { localStorage.setItem('darts501', JSON.stringify({ roster, order, game, past, mode, practice, span, autocount, camWhere, doubleOut, voice, speak, me, friends, welcomed, streak })); } catch {}
+  try { localStorage.setItem('darts501', JSON.stringify({ roster, order, game, past, mode, practice, span, autocount, camWhere, doubleOut, voice, speak, me, friends, welcomed, streak, invite, earned })); } catch {}
 }
 
 function el(tag, props = {}, ...children) {
@@ -427,6 +457,7 @@ const MODES = {
   high: ['High Score', 'Everyone has 8 turns. The most points wins; a tie for first plays another round.'],
   shanghai: ['Shanghai', 'Seven rounds: aim at 1 in round one, 2 in round two, and so on. Only that number scores. Hit its single, double and triple in one turn to win at once; otherwise the most points after round 7 wins.'],
   bobs: ['Bob\'s 27', 'Doubles practice. Everyone starts on 27. Aim at double 1, then double 2, up to double 20, three darts each. Every hit adds the double; miss with all three and it is taken away. The most points wins. Tap the number for a hit, or Missed.'],
+  knockout: ['Knockout', 'For 6 players or more. Everyone throws three darts each round and the lowest score goes out. A tie for lowest means nobody goes. The last one in wins.'],
   quick: ['Quick game', 'Score as much as you can and beat your personal best.']
 };
 const CRICKET = [20, 19, 18, 17, 16, 15, 25];
@@ -439,6 +470,24 @@ const clockTarget = score => score >= 20 ? 25 : score + 1;   // score = numbers 
 // One dart in a mode that is not a count-down game
 // Which number a player is aiming at: 1 to 7, then round 7 again to break a tie
 const bobsRound = player => Math.min(20, (player.turns || 0) + 1);
+const KNOCKOUT_PLAYERS = 6;
+// Once everyone still in has thrown: the lowest goes out, unless the lowest is shared
+function knockoutRound() {
+  const left = game.players.filter(p => !p.out);
+  const low = Math.min(...left.map(p => p.score));
+  const last = left.filter(p => p.score === low);
+  game.round = (game.round || 1);
+  let news = `${last.map(p => p.name).join(' and ')} tie for lowest, so nobody goes out.`;
+  if (last.length === 1) {
+    Object.assign(last[0], { out: true, outAt: game.round });
+    news = `${last[0].name} is out.`;
+    if (left.length === 2) { game.winner = game.players.findIndex(p => !p.out); return news; }
+  }
+  game.round++;
+  for (const p of game.players) p.score = 0;
+  return news;
+}
+
 const shanghaiRound = player => Math.min(7, (player.turns || 0) + 1);
 
 function throwOther(number, mult) {
@@ -457,7 +506,7 @@ function throwOther(number, mult) {
         if (leaders.length === 1) game.winner = game.players.indexOf(leaders[0]);
       }
     }
-  } else if (mode === 'high' || mode === 'quick') {
+  } else if (mode === 'high' || mode === 'quick' || mode === 'knockout') {
     (game.log ||= []).push({ p: game.current, number, mult });
     player.score += number * mult;
     if (mode === 'quick' && game.players.length === 1 && game.darts.length === 3 && player.turns + 1 >= game.rounds) game.winner = game.current;
@@ -486,7 +535,12 @@ function throwOther(number, mult) {
     if (won >= 0) game.winner = won;
   }
 
-  if (game.winner === null && game.darts.length === 3) {
+  if (mode === 'knockout' && game.darts.length === 3) {
+    const scored = `${player.name} scored ${player.score}.`;
+    const lastIn = !game.players.slice(game.current + 1).some(p => !p.out);
+    const news = lastIn ? ' ' + knockoutRound() : '';
+    if (game.winner === null) nextTurn(scored + news);
+  } else if (game.winner === null && game.darts.length === 3) {
     const lastInRound = game.current === game.players.length - 1;
     if (mode === 'high' && lastInRound && player.turns + 1 >= ROUNDS) {
       const top = Math.max(...game.players.map(o => o.score));
@@ -671,6 +725,7 @@ function newGame(players, gameMode, extra = {}) {
 }
 
 function startGame() {
+  if (mode === 'knockout' && order.length < KNOCKOUT_PLAYERS) { alert(`Knockout needs ${KNOCKOUT_PLAYERS} players or more: you and at least 5 friends. Tick them, or invite them.`); return; }
   if (voice) window.speechSynthesis?.speak(new SpeechSynthesisUtterance(' '));
   newGame(order.map(id => ({ name: nameOf(id) })), mode);
 }
@@ -916,7 +971,8 @@ function nextTurn(message) {
   const player = game.players[game.current];
   player.last = game.darts.join('  ');
   player.turns = (player.turns || 0) + 1;
-  game.current = (game.current + 1) % game.players.length;
+  do game.current = (game.current + 1) % game.players.length;
+  while (game.players[game.current].out);
   game.darts = [];
   game.turnStart = game.players[game.current].score;
   game.message = `${message} It's ${game.players[game.current].name}'s turn.`;
@@ -970,7 +1026,7 @@ function renderGame() {
         ...(averageNow(i) ? [el('div', { className: 'muted', textContent: `Average: ${averageNow(i)} per 3 darts` })] : []),
         ...(modeOf(game) === 'cricket' ? [el('div', { textContent: CRICKET.map(n =>
           `${n === 25 ? 'Bull' : n} ${['·', '/', 'X', '✓'][p.marks[n] || 0]}`).join('   ') })] : [])),
-      el('div', { className: 'score', textContent: modeOf(game) !== 'clock' ? p.score
+      el('div', { className: 'score', textContent: p.out ? 'Out' : modeOf(game) !== 'clock' ? p.score
         : p.score === 21 ? 'Done' : p.score === 20 ? 'Bull' : p.score + 1 }))));
 
   const over = game.winner !== null;
@@ -981,6 +1037,7 @@ function renderGame() {
     + (playing === 'bobs' ? ` · round ${bobsRound(now)} of 20 · hit D${bobsRound(now)}` : '')
     + (playing === 'high' ? ` · round ${now.turns + 1} of ${Math.max(ROUNDS, now.turns + 1)}` : '')
     + (playing === 'shanghai' ? ` · round ${shanghaiRound(now)} of 7 · hit ${shanghaiRound(now)}` : '')
+    + (playing === 'knockout' ? ` · round ${game.round || 1} · ${game.players.filter(p => !p.out).length} left` : '')
     + (playing === 'quick' ? ` · round ${now.turns + 1} of ${Math.max(game.rounds, now.turns + 1)}` + (game.best === null ? '' : ` · best ${game.best}`) : '')
     + (game.vs ? ` (computer average: ${game.vs.average.toFixed(0)})` : '');
   if (playing === 'bobs') multiplier = 2;   // every number button is the double
@@ -1018,8 +1075,10 @@ function renderResults() {
 
   const winner = game.players[game.winner];
   const playing = modeOf(game), start = startOf(game);
-  const ranked = [...game.players].sort((a, b) => isX01(game) ? a.score - b.score : b.score - a.score);
-  const summary = p => isX01(game) ? `${start - p.score} points (${p.score} left)`
+  const ranked = [...game.players].sort((a, b) => playing === 'knockout' ? (b.outAt || Infinity) - (a.outAt || Infinity)
+    : isX01(game) ? a.score - b.score : b.score - a.score);
+  const summary = p => playing === 'knockout' ? (p.out ? `out in round ${p.outAt}` : 'last one in')
+    : isX01(game) ? `${start - p.score} points (${p.score} left)`
     : playing === 'clock' ? `${p.score} of 21 hit`
     : playing === 'cricket' ? `${p.score} points, ${CRICKET.filter(n => p.marks[n] === 3).length} of 7 closed`
     : `${p.score} points`;
@@ -1030,7 +1089,7 @@ function renderResults() {
     el('h2', { textContent: !solo ? `${winner.name} wins!`
       : beatBest(game) ? 'New personal best!' : `${winner.name}: ${winner.score} points` }),
     el('p', { textContent: solo ? bestVerdict()
-      : `${MODES[playing][0]}: ${winner.name} ${isX01(game) ? `scored all ${start} points` : `finished with ${summary(winner)}`}.` }),
+      : `${MODES[playing][0]}: ${winner.name} ${playing === 'knockout' ? 'was the last one in' : isX01(game) ? `scored all ${start} points` : `finished with ${summary(winner)}`}.` }),
     ...ranked.map(p => el('div', { className: 'row item' },
       el('strong', { className: 'name', textContent: p.name }),
       el('span', { textContent: summary(p) }))),
@@ -1153,6 +1212,203 @@ for (const box of document.querySelectorAll('.opt-speak')) box.onchange = () => 
   update();
 };
 
+/* ---------- Playing with friends who are elsewhere ----------
+   This phone keeps the game. A friend opens the invite link, sees the scores and sends their own darts.
+   The invite lasts while the game is waiting or being played here. */
+const GUEST = /^#play=([a-z0-9]{6,40})$/.exec(location.hash)?.[1];
+const MAX_FRIENDS = 7;
+const net = { peer: null, friends: new Map(), applying: false, retry: null };   // friends: connection -> { id, name }
+const inviteLink = () => `${location.origin}${location.pathname}#play=${invite}`;
+const remoteTurn = () => !!game && game.winner === null && roster.some(p => p.online && p.name === game.players[game.current].name);
+const inviteStatus = () => {
+  const names = [...net.friends.values()].map(f => f.name);
+  $('inviteStatus').textContent = names.length ? `Joined: ${names.join(', ')}. Start the game when you are ready.`
+    : 'Waiting for your friend. Send them the invite and keep this app open.';
+};
+
+async function openInvite() {
+  if (!invite) invite = newId();
+  save();
+  $('inviteBtn').hidden = true;
+  $('inviteBox').hidden = false;
+  $('inviteStatus').textContent = 'Making your invite…';
+  clearTimeout(net.retry);
+  if (net.peer && !net.peer.destroyed) { if (net.peer.disconnected) net.peer.reconnect(); inviteStatus(); return; }
+  try { await loadPeer(); } catch { $('inviteStatus').textContent = 'Could not connect. Check the internet.'; net.retry = setTimeout(openInvite, 5000); return; }
+  if (!invite || (net.peer && !net.peer.destroyed)) return;
+  const peer = net.peer = new Peer('darts501-play-' + invite);
+  peer.on('open', () => { showQr(inviteLink(), 'inviteQr'); inviteStatus(); });
+  peer.on('connection', friend => {
+    friend.on('data', data => fromFriend(friend, data));
+    friend.on('close', () => { net.friends.delete(friend); inviteStatus(); });
+  });
+  peer.on('disconnected', () => { if (!peer.destroyed) peer.reconnect(); });
+  peer.on('error', () => {   // e.g. the app was reopened before the old connection had timed out
+    if (net.peer !== peer || peer.open) return;
+    peer.destroy();
+    net.peer = null;
+    net.retry = setTimeout(openInvite, 5000);
+  });
+}
+
+function endInvite() {
+  clearTimeout(net.retry);
+  for (const friend of net.friends.keys()) friend.send({ type: 'bye' });
+  const peer = net.peer;
+  setTimeout(() => peer?.destroy(), 500);
+  net.peer = null;
+  net.friends.clear();
+  invite = null;
+  const online = new Set(roster.filter(p => p.online).map(p => p.id));
+  roster = roster.filter(p => !online.has(p.id));
+  order = order.filter(id => !online.has(id));
+  $('inviteBox').hidden = true;
+  $('inviteBtn').hidden = false;
+  $('inviteQr').replaceChildren();
+}
+
+// Only well-formed messages from a friend are acted on
+function fromFriend(friend, data) {
+  if (data?.type === 'hello') {
+    if (typeof data.id !== 'string' || !/^[a-z0-9]{6,40}$/.test(data.id)) return;
+    const id = 'net-' + data.id;
+    for (const [other, who] of net.friends) if (who.id === id && other !== friend) net.friends.delete(other);
+    if (!net.friends.has(friend) && net.friends.size >= MAX_FRIENDS) { friend.send({ type: 'full' }); return; }
+    let player = roster.find(p => p.id === id);
+    if (!player) {
+      const wanted = String(data.name).replace(/[\u0000-\u001f]/g, '').trim().slice(0, 20) || 'Friend';
+      let name = wanted;
+      for (let n = 2; roster.some(p => p.name === name); n++) name = `${wanted} ${n}`;
+      player = { id, name, online: true };
+      roster.push(player);
+      order.push(id);
+    }
+    net.friends.set(friend, { id, name: player.name });
+    inviteStatus();
+    // a game with nothing thrown yet can simply start again with them in it
+    if (game && game.winner === null && !game.vs && !game.darts.length && !game.log?.length && game.players.every(p => p.name !== player.name)) {
+      newGame([...game.players.map(p => ({ name: p.name })), { name: player.name }], modeOf(game), game.rounds ? { rounds: game.rounds, best: null } : {});
+    } else update();
+    return;
+  }
+  const who = net.friends.get(friend);
+  if (!who || !game || game.winner !== null || game.players[game.current].name !== who.name) return;
+  net.applying = true;   // their board, not the one this camera is looking at
+  if (data?.type === 'dart') {
+    const { number, mult } = data;
+    const real = (Number.isInteger(number) && number >= 0 && number <= 20 && [1, 2, 3].includes(mult) && (number || mult === 1))
+      || (number === 25 && mult === 1) || (number === 50 && mult === 1);
+    if (real) throwDart(number, mult);
+  } else if (data?.type === 'undo' && game.darts.length) $('undoBtn').click();
+  net.applying = false;
+}
+
+// Sends everyone who has joined what is on the scoreboard
+function tellFriends() {
+  if (!net.friends.size) return;
+  if (game && [...net.friends.values()].some(f => game.players.some(p => p.name === f.name))) game.online = true;
+  const state = game && {
+    title: $('turnTitle').textContent, message: game.message || '', over: game.winner !== null,
+    current: game.players[game.current].name, darts: game.darts,
+    players: game.players.map(p => ({ name: p.name, score: p.out ? 'Out' : p.score }))
+  };
+  for (const [friend, who] of net.friends) friend.send({ type: 'state', game: state, you: who.name });
+}
+
+function startGuest() {
+  document.body.classList.add('guest');
+  $('guest').hidden = false;
+  $('welcome').hidden = true;
+  let connection = null, peer = null, timer = null, ended = false, mult = 1, name = '';
+  const status = text => { $('guestStatus').textContent = text; };
+  const send = data => { if (connection?.open) connection.send(data); };
+  const buttons = [];
+  const key = (label, run) => { const b = el('button', { type: 'button', textContent: label }); b.onclick = run; buttons.push(b); return b; };
+  const dart = number => {
+    send({ type: 'dart', number: number === 25 && mult === 2 ? 50 : number, mult: number === 25 || !number ? 1 : mult });
+    mult = 1;
+    mark();
+  };
+  const dbl = key('Double', () => { mult = mult === 2 ? 1 : 2; mark(); });
+  const tpl = key('Triple', () => { mult = mult === 3 ? 1 : 3; mark(); });
+  const mark = () => { dbl.className = mult === 2 ? 'on' : ''; tpl.className = mult === 3 ? 'on' : ''; };
+  const pad = $('guestPad');
+  pad.style.cssText = 'display:grid;grid-template-columns:repeat(5,1fr);gap:6px';
+  pad.append(...Array.from({ length: 20 }, (_, i) => key(i + 1, () => dart(i + 1))),
+    key('25', () => dart(25)), dbl, tpl, key('Miss', () => dart(0)), key('Undo', () => send({ type: 'undo' })));
+
+  let mine = false;
+  const show = (state, you) => {
+    pad.hidden = true;
+    $('guestScores').replaceChildren();
+    $('guestDarts').textContent = '';
+    if (!state) { status(`You're in as ${you}. Waiting for your friend to start the game.`); return; }
+    const playing = state.players.some(p => p.name === you);
+    const turn = !state.over && state.current === you;
+    $('guestTitle').textContent = state.title;
+    $('guestScores').replaceChildren(...state.players.map(p => el('div', { className: 'row item' },
+      el('strong', { className: 'name', textContent: (p.name === state.current && !state.over ? '▶ ' : '') + p.name }),
+      el('span', { textContent: p.score }))));
+    $('guestDarts').textContent = state.darts.length ? `This turn: ${state.darts.join('  ')}` : '';
+    status(!playing ? "You'll be in the next game." : turn ? 'Your turn. Tap each dart you throw.' : state.message || `${state.current} is throwing.`);
+    pad.hidden = !turn;
+    if (turn && !mine) navigator.vibrate?.(200);
+    mine = turn;
+  };
+
+  async function connect() {
+    clearTimeout(timer);
+    if (ended) return;
+    status('Connecting to your friend…');
+    try { await loadPeer(); } catch { status('No internet. Trying again…'); timer = setTimeout(connect, 4000); return; }
+    peer?.destroy();
+    const mineNow = peer = new Peer();
+    const again = () => {
+      if (ended || peer !== mineNow) return;
+      pad.hidden = true;
+      status("Can't reach your friend. They need the app open. Trying again…");
+      clearTimeout(timer);
+      timer = setTimeout(connect, 4000);
+    };
+    mineNow.on('error', again);
+    mineNow.on('open', () => {
+      connection = mineNow.connect('darts501-play-' + GUEST, { reliable: true });
+      connection.on('open', () => { connection.send({ type: 'hello', id: me.id, name }); status(`Joined as ${name}. Waiting for the game…`); });
+      connection.on('close', again);
+      connection.on('data', data => {
+        if (data?.type === 'bye') { ended = true; pad.hidden = true; status('Your friend has ended the invite.'); peer.destroy(); }
+        else if (data?.type === 'full') { ended = true; status('That game is full.'); peer.destroy(); }
+        else if (data?.type === 'state') show(data.game, data.you);
+        else if (data?.type === 'victory') { navigator.vibrate?.([200, 100, 200, 100, 600]); victory(); status('You win! 🏆'); }
+      });
+    });
+  }
+
+  $('guestName').value = me.guestName || roster.find(p => !p.online)?.name || '';
+  $('guestBtn').onclick = () => {
+    name = $('guestName').value.trim();
+    if (!name) { status('Type your name first.'); return; }
+    me.guestName = name;
+    save();
+    soundReady();   // phones only allow sound after a tap
+    $('guestJoin').hidden = true;
+    connect();
+  };
+  // phones pause a web page in the background: reconnect on return
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && name && !ended && !connection?.open) connect();
+  });
+}
+
+$('inviteBtn').onclick = openInvite;
+$('inviteEnd').onclick = () => { endInvite(); update(); };
+$('inviteSend').onclick = async () => {
+  const link = inviteLink();
+  if (navigator.share) { try { await navigator.share({ title: 'Darts', text: 'Play darts with me', url: link }); } catch {} return; }
+  try { await navigator.clipboard.writeText(link); $('inviteSend').textContent = 'Link copied. Paste it to your friend'; }
+  catch { prompt('Send this link to your friend:', link); }
+};
+
 /* ---------- Speaking your score ---------- */
 const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
 let listener = null;
@@ -1215,7 +1471,7 @@ function scoreCommand(text) {
 
 // Takes the phone's guesses, best first, and uses the first one that makes sense
 function heard(guesses) {
-  if (!speak || !game || game.winner !== null || computerTurn()) return;
+  if (!speak || !game || game.winner !== null || computerTurn() || remoteTurn()) return;
   if (guesses.some(g => /^\s*scores? (undo|go back)\W*$/i.test(g))) {
     if (!history.length) return;
     $('undoBtn').click();
@@ -1338,6 +1594,7 @@ $('quitBtn').onclick = () => {
   archive();
   game = null;
   history = [];
+  endInvite();   // leaving the game ends the invite
   update();
 };
 
@@ -1878,7 +2135,7 @@ function dartTip(points) {
 }
 
 const cameraStatus = text => { $('camStatus').textContent = text; $('fixes').replaceChildren(); };
-const cameraPaused = () => !game || game.winner !== null || showStats || showModes || showShare || showFriends || computerTurn();
+const cameraPaused = () => !game || game.winner !== null || showStats || showModes || showShare || showFriends || computerTurn() || remoteTurn();
 
 // Looks at the picture a few times a second
 /* ---------- Extra cameras ----------
@@ -2003,7 +2260,7 @@ const cameraCount = () => linkStatus(link.helpers.length
   ? `${link.helpers.length + 1} of ${MAX_HELPERS + 1} cameras connected: this phone ${PLACES[camWhere]}${link.helpers.map(h => h.where ? `, one ${PLACES[h.where]}` : '').join('')}.`
   : 'Scan this with the other phone. It needs the internet.');
 
-function showQr(text) {
+function showQr(text, box = 'linkQr') {
   const ns = 'http://www.w3.org/2000/svg', cells = qrMatrix(text);
   const svg = document.createElementNS(ns, 'svg');
   svg.setAttribute('viewBox', `-4 -4 ${cells.length + 8} ${cells.length + 8}`);
@@ -2015,7 +2272,7 @@ function showQr(text) {
   ink.setAttribute('d', cells.flatMap((row, y) => row.map((on, x) => on ? `M${x} ${y}h1v1h-1z` : '')).join(''));
   ink.setAttribute('fill', '#000');
   svg.append(paper, ink);
-  $('linkQr').replaceChildren(svg);
+  $(box).replaceChildren(svg);
 }
 
 async function addCamera() {
@@ -2318,6 +2575,34 @@ function music(context, out, seconds) {
     note(context, out, chord[(i + 1) % 3] * 2, at + beat / 2, 0.22, 'square', 0.025);
   }
 }
+// Ten seconds of music and clapping for whoever has won
+let fanfare = null;
+function victory() {
+  if (!beepOn || audio?.state !== 'running') return;
+  quiet();
+  const out = fanfare = audio.createGain();
+  out.connect(audio.destination);
+  effect(audio, out, 'win');
+  music(audio, out, 10);
+  for (const at of [0.2, 4, 8]) applause(audio, out, at);
+  setTimeout(() => out.disconnect(), 10500);
+}
+const quiet = () => { fanfare?.disconnect(); fanfare = null; };
+
+// Plays it on the winner's own phone: this one, or the friend's who joined by invite
+let celebrated = null, celebrating = false;
+function celebrate() {
+  if (!net.friends.size) return;   // everyone is round one phone
+  const won = game && game.winner !== null ? game.players[game.winner] : null;
+  if (!won) { if (celebrating) quiet(); celebrating = false; if (game) celebrated = null; return; }
+  if (celebrated === game.date) return;
+  celebrated = game.date;
+  celebrating = true;
+  const friend = [...net.friends].find(([, who]) => who.name === won.name);
+  if (friend) friend[0].send({ type: 'victory' });
+  else if (!won.cpu && !roster.some(p => p.online && p.name === won.name)) victory();
+}
+
 // A small crowd clapping: many short bursts of hiss at slightly different moments
 function applause(context, out, at = 0) {
   const hiss = context.createBuffer(1, Math.round(context.sampleRate * 0.03), context.sampleRate);
@@ -2460,20 +2745,31 @@ function zoomIn(points) {
 }
 
 const ZOOMS = [1, 0.6, 0.36, 0.22, 0.14];   // the last is enough for a board 5 metres away
+// Where to look, in turn: the middle at every zoom first, then the rest of the picture
+const PLACES_TO_LOOK = [...ZOOMS.map(z => [z, 0.5, 0.5]), ...[[0.6, [0.3, 0.7]], [0.36, [0.2, 0.5, 0.8]], [0.22, [0.2, 0.4, 0.6, 0.8]]]
+  .flatMap(([z, at]) => at.flatMap(x => at.map(y => [z, x, y])).filter(([, x, y]) => x !== 0.5 || y !== 0.5))];
+
+// Is all of the board, numbers and all, within the picture?
+function wholeBoardSeen(points) {
+  const m = homography(BOARD_POINTS, points);
+  return Array.from({ length: 16 }, (_, i) => mapPoint(m, polar(215, i * 22.5))).every(([x, y]) => x > -2 && y > -2 && x < grabber.width + 2 && y < grabber.height + 2);
+}
 
 // Looks for the board, zooming until it fills the circle, until two looks in a row agree
 function lookForBoard(frame) {
   if (cam.ticks++ % 3) return;
-  const found = findBoard(insideGuide(frame), grabber.width, grabber.height);
+  // inside the circle first, so nothing else in the room is mistaken for the board; then anywhere
+  const found = findBoard(insideGuide(frame), grabber.width, grabber.height) || findBoard(frame, grabber.width, grabber.height);
   if (!found) {
     cam.candidate = null;
     let light = 0;
     for (let i = 1; i < frame.length; i += 400) light += frame[i];
     const dark = light / (frame.length / 400) < 45;
-    if (++cam.misses >= 2) {
+    if (++cam.misses >= (cam.step ? 1 : 2)) {
       cam.misses = 0;
-      cam.step = (cam.step + 1) % ZOOMS.length;
-      lookAt(ZOOMS[cam.step]);
+      cam.step = (cam.step + 1) % PLACES_TO_LOOK.length;
+      const [z, x, y] = PLACES_TO_LOOK[cam.step];
+      lookAt(z, [x * $('video').videoWidth, y * $('video').videoHeight]);
     }
     if (dark) cameraStatus('It is too dark for the camera. Put a light on the board.');
     else if (cam.ticks > 60) cameraStatus('Still looking. Put the board in the middle of the picture, numbers included, facing it as squarely as you can, in good light.');
@@ -2482,17 +2778,19 @@ function lookForBoard(frame) {
   cam.misses = 0;
   const size = boardSize(found.points);
   const zoom = Math.min(1, Math.max(ZOOMS.at(-1) * 0.8, cam.zoom * size / 0.85));
-  if ((size < 0.65 || size > 1.05) && Math.abs(zoom / cam.zoom - 1) > 0.1) {
+  const whole = wholeBoardSeen(found.points);
+  if ((size < 0.65 || (!whole && cam.zoom < 1)) && Math.abs(zoom / cam.zoom - 1) > 0.1) {
     lookAt(zoom, inVideo(mapPoint(homography(BOARD_POINTS, found.points), [0, 0])));
     cameraStatus('Found the board. Fitting the circle to it…');
     return;
   }
-  const advice = fitAdvice(found.points);
+  // anywhere in the picture will do, so long as all of it can be seen
+  const advice = !whole ? 'Part of the board is out of the picture. Move the camera so all of it shows.'
+    : size < 0.4 ? 'Move a bit closer, so the board can be seen more clearly.' : '';
   if (advice) {
     cam.candidate = null;
-    // off centre: move the circle onto the board rather than asking for the phone to be moved
-    lookAt(cam.zoom, inVideo(mapPoint(homography(BOARD_POINTS, found.points), [0, 0])));
     cameraStatus(advice);
+    if (cam.zoom < 1) lookAt(cam.zoom, inVideo(mapPoint(homography(BOARD_POINTS, found.points), [0, 0])));
     return;
   }
   if (cam.candidate && furthest(found.points, cam.candidate) < 8) {
@@ -2567,6 +2865,7 @@ function cameraResync() {
 }
 
 function cameraAfterDart(fromCamera) {
+  if (net.applying) return;   // thrown at a friend's board
   if (game.darts.length === 0) tellHelpers('clear');
   else if (!fromCamera) tellHelpers('resync');   // scored by hand
   if (!cam.stream || !cam.matrix) return;
@@ -2979,33 +3278,71 @@ function badgeRow(list) {
     el('span', { textContent: text, className: got ? 'got' : '', title: got ? 'Earned' : 'Not earned yet' })));
 }
 
-function badges(games) {
+// Each player's badges from their games: name -> [[badge, earned]]
+function badgesByPlayer(games, wanted) {
   const players = new Map();
   for (const g of games) {
     g.players.forEach((p, i) => {
-      if (p.cpu || !shown(p.name)) return;
-      const s = players.get(p.name) || { games: 0, wins: 0, best: 0, t20: false, bull: false };
+      if (p.cpu || !wanted(p.name)) return;
+      const s = players.get(p.name) || { games: 0, wins: 0, run: 0, row: 0, best: 0, won: {} };
       players.set(p.name, s);
-      s.games++;
-      if (g.winner === i) s.wins++;
-      for (const d of g.log || []) {
-        if (d.p !== i) continue;
+      const done = g.winner !== null, won = done && g.winner === i;
+      if (done) { s.games++; s.run = won ? s.run + 1 : 0; s.row = Math.max(s.row, s.run); }
+      if (won) { s.wins++; s.won[modeOf(g)] = true; if (g.online) s.online = true; }
+      const mine = (g.log || []).filter(d => d.p === i);
+      const trebles = new Map();
+      for (const d of mine) {
         if (d.number === 20 && d.mult === 3) s.t20 = true;
         if (d.number === 50) s.bull = true;
+        if (d.mult === 3 && d.turn !== undefined) trebles.set(d.turn, (trebles.get(d.turn) || 0) + 1);
       }
-      if (isX01(g)) for (const t of turnsOf(g, i)) if (t && !t.bust) s.best = Math.max(s.best, t.scored);
+      if ([...trebles.values()].some(n => n >= 3)) s.hat = true;
+      if (!isX01(g)) return;
+      const turns = turnsOf(g, i).filter(Boolean);
+      for (const t of turns) if (!t.bust) s.best = Math.max(s.best, t.scored);
+      const last = mine.at(-1);
+      if (won && last && (last.mult === 2 || last.number === 50)) s.double = true;
+      if (won && turns.at(-1)?.scored >= 100) s.checkout = true;
     });
   }
+  return new Map([...players].map(([name, s]) => [name, [
+    ['First win', s.wins > 0], ['10 games', s.games >= 10], ['Triple 20', !!s.t20], ['Bullseye', !!s.bull],
+    ['100+ turn', s.best >= 100], ['140+ turn', s.best >= 140], ['180', s.best >= 180],
+    ['10 wins', s.wins >= 10], ['50 games', s.games >= 50], ['3 wins in a row', s.row >= 3], ['Three trebles', !!s.hat],
+    ['Double finish', !!s.double], ['100+ checkout', !!s.checkout], ['Knockout winner', !!s.won.knockout],
+    ['Cricket winner', !!s.won.cricket], ['Clock winner', !!s.won.clock], ['Online winner', !!s.online]]]));
+}
+
+const STREAK_BADGES = [3, 7, 30, 100];
+
+// Says so as soon as a new badge is earned
+function checkBadges() {
+  const all = game ? [...past, game] : past;
+  const fresh = [];
+  const days = Math.max(streak.best || 0, streak.count);
+  const got = [...badgesByPlayer(all, name => !roster.some(r => r.online && r.name === name))]
+    .flatMap(([name, list]) => list.filter(b => b[1]).map(b => [name, b[0]]));
+  got.push(...STREAK_BADGES.filter(n => days >= n).map(n => ['', `${n} day streak`]));
+  for (const [name, badge] of got) {
+    if (earned[`${name}|${badge}`]) continue;
+    earned[`${name}|${badge}`] = Date.now();
+    fresh.push(name ? `${name}: ${badge}` : badge);
+  }
+  if (!fresh.length) return;
+  save();
+  popUp('🏅 Badge earned', fresh.slice(-3).join(', '));
+}
+
+function badges(games) {
+  const players = badgesByPlayer(games, shown);
   if (!players.size) return [];
   const days = Math.max(streak.best || 0, streak.count);
   return [el('div', { className: 'card' },
     el('h2', { textContent: 'Badges' }),
     el('p', { className: 'muted', textContent: 'Gold badges are earned. Faded ones are still to get.' }),
-    ...[...players].flatMap(([name, s]) => [el('strong', { textContent: name }), badgeRow([
-      ['First win', s.wins > 0], ['10 games', s.games >= 10], ['Triple 20', s.t20], ['Bullseye', s.bull],
-      ['100+ turn', s.best >= 100], ['140+ turn', s.best >= 140], ['180', s.best >= 180]])]),
+    ...[...players].flatMap(([name, list]) => [el('strong', { textContent: name }), badgeRow(list)]),
     el('strong', { textContent: 'Your streak' }),
-    badgeRow([3, 7, 30, 100].map(n => [`${n} days`, days >= n])))];
+    badgeRow(STREAK_BADGES.map(n => [`${n} days`, days >= n])))];
 }
 
 // Everybody's best ever, from every game played on this phone
@@ -3168,10 +3505,14 @@ function update() {
     else $(id).removeAttribute('aria-current');
   }
   const play = current === 'playTab';
+  $('inviteCard').hidden = !play || !!GUEST || !!HELPER || !!game?.vs;
+  queueMicrotask(tellFriends);
+  if (!GUEST && !HELPER) queueMicrotask(celebrate);
   const full = (play && !!game) || (showModes && !game && opened);
   document.body.classList.toggle('full', full);
   $('backBtn').hidden = !full;
   $('stats').hidden = !showStats;
+  if (!GUEST && !HELPER) checkBadges();
   $('modes').hidden = !showModes;
   $('share').hidden = !showShare;
   $('friendStats').hidden = !showFriends;
@@ -3450,8 +3791,14 @@ $('welcomeBtn').onclick = () => { welcomed = true; $('welcome').hidden = true; s
 checkStreak();
 update();
 addFromAddress();
+if (game && game.winner !== null) celebrated = game.date;
+document.addEventListener('pointerdown', soundReady);
 if (HELPER) startHelper();
-else if (autocount && game && game.winner === null) startCamera();
+else if (GUEST) startGuest();
+else {
+  if (invite) openInvite();
+  if (autocount && game && game.winner === null) startCamera();
+}
 // A newer version replaces this one by itself, so the app never has to be added again.
 // Only between games, so nothing is interrupted.
 async function checkUpdate() {
